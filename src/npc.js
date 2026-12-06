@@ -1164,16 +1164,19 @@ export class NpcFleet {
     return null;
   }
 
-  accept() {
-    const o = this.offer; if (!o) return;
+  async accept() {
+    const o = this.offer; if (!o) return false;
     this.offer = null;
     this.hud.hideChallenge();
-    if (this.player.balance < o.stake) { this.hud.hint('Not enough in the wallet'); if (o.group) this.disperseGroup(o.group); return; }
-    // The bet, placed and resolved now. What follows is staged to match:
-    // a race is won or lost; the long haul is placed, first to fourth.
-    this.player.balance -= o.stake;
-    this.rtp.wager(o.stake);
-    const r = o.kind === 'long' ? this.rtp.placeBet(o.stake) : this.rtp.sideBet(o.stake);
+    if (!this.rtp.canPlay()) { this.hud.hint('No connection to the house — no bet placed'); if (o.group) this.disperseGroup(o.group); return false; }
+    if (this.player.shown < o.stake) { this.hud.hint('Not enough in the wallet'); if (o.group) this.disperseGroup(o.group); return false; }
+    // The bet goes to the house now, and its purse is banked but held back
+    // until the finish. What follows is staged to match what it paid: a
+    // race is won or lost; the long haul is placed, first to fourth.
+    let r;
+    try { r = o.kind === 'long' ? await this.rtp.placeBet(o.stake) : await this.rtp.sideBet(o.stake); }
+    catch (e) { this.hud.hint('The house did not answer — no bet placed', 3400); if (o.group) this.disperseGroup(o.group); return false; }
+    if (this.challenge) return false;         // one bet at a time
     const me = this.vessels[0];
     const limit = o.kind === 'fishing' ? o.seconds : o.kind === 'long' ? Math.max(420, Math.round(routeLength(o.route) / 3.2) + 120) : 240;
     const c = this.challenge = { ...o, win: o.kind === 'long' ? r.place === 1 : r.win, place: r.place, payout: r.payout, t: 0, limit, margin: 0.08 + this.rng() * 0.08, youKg: 0, npcKg: 0, gate: 0, npcGate: 0, legAt: 0 };
@@ -1206,6 +1209,7 @@ export class NpcFleet {
     this.hud.setComp(c, 0, 0);
     if (c.gates) this.showGates(c.gates);
     this.hud.toast(`<div class="catch-body"><div class="catch-name">${f.name}: "You're on!"</div><div class="catch-sub">$${o.stake} down · ${o.title}</div></div>`, 'meh', 3000);
+    return true;
   }
 
   decline() {
@@ -1286,15 +1290,19 @@ export class NpcFleet {
       // Paid by the place that was drawn: the race was staged to finish in it.
       const ord = ['1st', '2nd', '3rd', '4th'][c.place - 1];
       const line = c.place === 1 ? 'You take the long haul!' : c.place === 2 ? `${ord} — the stake back` : c.place === 3 ? `${ord} — half the stake back` : `${ord} — nothing back`;
-      if (c.payout > 0) { this.player.balance += c.payout; this.rtp.book(c.payout); this.player.save(); }
+      this.player.reveal(c.payout);
       this.hud.toast(`<div class="catch-body"><div class="catch-name">${line}</div><div class="catch-sub">${c.title} · $${c.stake} staked</div></div>${c.payout > 0 ? `<div class="catch-value">$${c.payout.toFixed(2)}</div>` : ''}`, c.place <= 2 ? 'win' : 'meh', 5200);
     } else if (result === 'win') {
-      this.player.balance += c.payout; this.rtp.book(c.payout); this.player.save();
+      this.player.reveal(c.payout);
       this.hud.toast(`<div class="catch-body"><div class="catch-name">You beat ${f.name}!</div><div class="catch-sub">${c.title} · $${c.stake} staked</div></div><div class="catch-value">$${c.payout.toFixed(2)}</div>`, 'win', 5200);
     } else if (result === 'lose') {
-      this.hud.toast(`<div class="catch-body"><div class="catch-name">${who} takes it</div><div class="catch-sub">${c.title} · $${c.stake} gone</div></div>`, 'meh', 4600);
+      // Lost — and whatever the round paid short of the stake, the bookie hands back.
+      this.player.reveal(c.payout);
+      this.hud.toast(`<div class="catch-body"><div class="catch-name">${who} takes it</div><div class="catch-sub">${c.title} · $${c.stake} gone${c.payout > 0 ? ` · the bookie hands back $${c.payout.toFixed(2)}` : ''}</div></div>`, 'meh', 4600);
     } else {
-      this.hud.toast(`<div class="catch-body"><div class="catch-name">Called off — you gave it up</div><div class="catch-sub">${c.title} · $${c.stake} forfeited</div></div>`, 'meh', 4600);
+      // Called off: the house's round stands all the same.
+      this.player.reveal(c.payout);
+      this.hud.toast(`<div class="catch-body"><div class="catch-name">Called off — you gave it up</div><div class="catch-sub">${c.title} · the round stands${c.payout > 0 ? `: $${c.payout.toFixed(2)} paid` : ''}</div></div>`, 'meh', 4600);
     }
   }
 

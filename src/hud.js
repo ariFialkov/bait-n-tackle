@@ -257,7 +257,7 @@ export class HUD {
     el.querySelector('.tc-tier').textContent = spec.tier.name;
     el.querySelector('.tc-where').textContent = `hosted at ${spec.dock.name}`;
     el.querySelector('.tc-rules').innerHTML = spec.rules.map((r) => `<span>${r.text}</span>`).join('') + `<span>${Math.round(spec.seconds / 60 * 10) / 10} minutes on the clock</span>` + (spec.golden ? `<span class="gold">Golden fish: hook a ${spec.golden.name} and the tournament is yours outright</span>` : '');
-    el.querySelector('.tc-purse').innerHTML = `<b>1st $${spec.prizes[0].toFixed(0)}</b> · 2nd $${spec.prizes[1].toFixed(0)} · 3rd $${spec.prizes[2].toFixed(0)} · 4th $${spec.prizes[3].toFixed(0)} <i>· ${spec.boats.length || spec.field} other boats entered</i>`;
+    el.querySelector('.tc-purse').innerHTML = `<b>Top four paid</b> · ${spec.purseText} <i>· ${spec.boats.length || spec.field} other boats entered</i>`;
     el.querySelector('.tc-fee').textContent = `$${spec.fee} entry`;
     clearTimeout(el._hideT);
     el.classList.remove('hidden'); el.classList.remove('away');
@@ -726,14 +726,19 @@ export class HUD {
   showMenu(onPlay) {
     this.el.menu.classList.remove('hidden');
     this.el.hud.classList.add('hidden');
-    this.el.play.onclick = () => {
+    this.el.play.onclick = async () => {
+      // The house is opened first; the menu only goes once it has.
+      this.el.play.disabled = true;
+      let ok = true;
+      try { ok = (await onPlay()) !== false; } catch { ok = false; }
+      this.el.play.disabled = false;
+      if (!ok) return;
       this.el.menu.classList.add('leaving');
       setTimeout(() => {
         this.el.menu.classList.add('hidden');
         this.el.menu.classList.remove('leaving');
       }, 900);
       this.el.hud.classList.remove('hidden');
-      onPlay();
     };
   }
 

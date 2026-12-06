@@ -32,7 +32,12 @@ Three.js vendored in. `./build.sh` just assembles a clean, uploadable
 ./build.sh --no-manifest   # dist/ with no manifest at all
 ./build.sh --zip           # also writes bait-n-tackle.zip
 ./build.sh --models-as data   # the .glb models shipped as .data (see below)
+./build.sh --sdk production   # point the Rollerz SDK tag at rollerz.dev (default: test.rollerz.dev)
 ```
+
+A Rollerz upload is `./build.sh --models-as data --sdk test` while
+playtesting and `--sdk production` for the real thing; see
+[The house](#the-house) for what the SDK does.
 
 Some hosts (Rollerz, for one) accept only the file types of a "static
 WebGL build" and refuse `.glb`. The models are plain GLB bytes and the
@@ -54,6 +59,60 @@ Hosting requirements: static files over HTTPS, `.js` served as
 `text/javascript` (ES modules are rejected under the wrong MIME type), and
 no path rewriting — every reference in the build is relative, so it works
 from a subdirectory as-is.
+
+## The house
+
+The game draws **no outcome of its own**. Every wager — a cast, a stretch
+of trawl, a pot, a bait the tender lands, a side bet, a tournament entry, a
+weight in a fish — is **one round at the Rollerz backend**, played through
+the platform's SDK in its *Single Shot* format: the stake goes in,
+`sdk.play(stake)`, and the multiple that comes back, times the stake, is
+the **total prize** the game then delivers for that bet alone. The code
+that does this is [`src/backend.js`](src/backend.js) (the house) and
+[`src/rtp.js`](src/rtp.js) (the betting engine that turns a prize into a
+fish, a purse, a placing):
+
+- `index.html` loads the platform's script
+  (`https://test.rollerz.dev/sdk/sdk.global.js`; `./build.sh --sdk
+  production` points a build at `rollerz.dev`). When the player presses
+  **Set Sail** the game runs `sdk.init({ engineId: sdk.Engines.SINGLE_SHOT })`
+  and `sdk.openGame()` once, then takes the wallet from the platform's
+  balance when the SDK offers one. Nothing is asked of the house before
+  that press.
+- Each stake is `sdk.play(amount)` (rounded to the cent), then
+  `sdk.collect(roundId)` at once: the win is the player's the moment it is
+  drawn, and nothing the game shows afterwards — the reel, the net, the
+  race, the weigh-in — can lose it. Rounds are played one after another,
+  in the order they were asked for, never two in flight. The prize is
+  `result.totalWinAmount`, or `stake × result.data.multiple` when that is
+  absent.
+- **How a prize becomes the game.** A cast's fish is worth exactly the
+  prize (a round that pays nothing is a tiddler worth nothing); a haul's
+  fish split it; a race, a run or a fishing match is **won when the round
+  pays at least the stake** and the purse is what it paid, lost otherwise
+  with whatever it paid short of the stake handed back as the bookie's
+  consolation; the long haul's place is read off the multiple (2× and
+  more first, the stake back second, anything third, nothing fourth); a
+  tournament's place likewise (2.5× first, 1× second, 0.5× third, anything
+  the cash spot), and each $1 weight is a round whose win joins the purse,
+  moving the place up when the purse crosses a step. The staging on the
+  water is built to end at the result the house already paid.
+- **A purse is held back from the wallet shown** until its finish
+  (`player.pending`): the stake leaves at once, the win is banked at once,
+  and the HUD reveals it at the line or the scales. Nothing can be spent
+  out of a held-back purse.
+- **If the house does not answer**, nothing is staked: the hook slips, the
+  haul's or the pot's stake comes back, the bait goes back in the bag, the
+  offer or the entry card comes back up, and the player is told.
+- The game's own paytable (`CONFIG.PAYTABLE`) is **development math only**:
+  it runs when there is no SDK on the page *and* the page is served from
+  localhost (or asked for with `?math=local`). Anywhere else without the
+  SDK there is no house, and nothing can be staked.
+
+The protocol is checked by `node test/rollerzcheck.mjs` (a mock SDK of the
+documented shape under the real game) and the money flows by
+`node test/smoke.mjs` (the local paytable, and a page off localhost that
+must have no house). Both need `npm install` for the headless browser.
 
 ## How to play
 
@@ -112,11 +171,10 @@ chance of a fish showing up at all, but never a bigger payout.
 
 ### The economy
 
-Every bet is **isolated** ([`src/rtp.js`](src/rtp.js)): when it resolves, a
-payout multiplier is drawn from a paytable whose expected value is the game
-RTP (default **94%**, see [`src/config.js`](src/config.js)), applied to that
-bet's stake alone. No outcome depends on your history, your position, or
-your skill:
+Every bet is **isolated** ([`src/rtp.js`](src/rtp.js)): when it resolves it
+is one round at [the house](#the-house), and the multiple that round pays,
+applied to that bet's stake alone, is the whole prize. No outcome depends
+on your history, your position, or your skill:
 
 - **Casting** — the bet is placed the instant the hook sets, and settles right
   there: stake charged, payout drawn, winnings banked. An empty cast still
@@ -139,15 +197,16 @@ your skill:
   bigger fish because the bigger stake is paying for them, never the other
   way round. A pot already out keeps the bet it went in with.
 
-Every win is **paid straight into your balance** the moment the fish comes
-over the rail. There is no hold to fill, nothing to haul ashore and no step
-between winning a bet and being paid for it, so realised RTP is exactly the
-paytable's.
+Every win is **banked the moment the round is collected**, before the fish
+comes over the rail. There is no hold to fill, nothing to haul ashore and
+no step between winning a bet and being paid for it, so the realised return
+is exactly the house's.
 
-The fish is chosen to fit the drawn payout (species weighted by how close
-their inherent value is, size roll makes the catch worth exactly the
-payout), not the other way around. A million-draw simulation of the
-paytable converges to 0.940.
+The fish is chosen to fit the prize (species weighted by how close their
+inherent value is, size roll makes the catch worth exactly the prize), not
+the other way around. The development paytable in
+[`src/config.js`](src/config.js) returns 0.940 over a million draws; what
+the live game returns is the Rollerz preset's business, not the game's.
 
 ### The country
 
@@ -370,19 +429,18 @@ bet: a race is ten to forty, a run through the rocks twenty-five to
 seventy, the long haul fifty to a hundred, and a fishing match goes by
 the fish — a match for a species worth a couple of dollars is a tenner,
 one for a fish worth hundreds is a hundred — never more than the wallet
-holds. Every side bet is an **isolated bet against the game RTP**
-exactly like a catch. A race, a run and a match are binary
-(`rtp.js sideBet`): the payout is drawn from the paytable the moment the
-bet is placed; it is won when that draw is at least the stake, and lost
-otherwise, with the mass a catch would have paid on the losing draws
-added to every win so the expected payout is RTP × stake to the cent.
-The long haul draws a place instead (`rtp.js placeBet`): the odds of
-first to fourth are 20 / 28 / 32 / 20 per cent, and with the payouts
-above that returns 0.50 + 0.28 + 0.16 = 0.94 of the stake, the game
-RTP, to the cent. The outcome is fixed before anything happens on the
-water, and what happens on the water is **staged to match**, with no
-skill in it — but it is staged as a race, neck and neck, not a
-procession:
+holds. Every side bet is **one round at the house** exactly like a
+catch, played the moment the bet is taken and held back from the wallet
+shown until the finish. A race, a run and a match are binary
+(`rtp.js sideBet`): the bet is **won when the round pays at least the
+stake**, and the purse is whatever it paid; below that it is lost, and
+whatever it paid short of the stake comes back at the line as the
+bookie's consolation. The long haul reads a place off the round instead
+(`rtp.js placeBet`): twice the stake and more is first, the stake back
+second, anything at all third, nothing fourth — and the purse is what the
+round paid. The outcome is fixed before anything happens on the water,
+and what happens on the water is **staged to match**, with no skill in
+it — but it is staged as a race, neck and neck, not a procession:
 
 * Each other boat holds a **mark in metres** ahead of or behind the
   player: level while the order is open, drifting out to its final
@@ -454,17 +512,17 @@ they see it; then, or on Pass, the dressing comes down and the boats go
 their ways. A tournament is **a minute** of fishing.
 
 * **Four tiers** by prestige (`rtp.js TOURNEY_TIERS`): a local open, a
-  regional classic, a major, an iconic invitational. A bigger purse means
-  more sponsors — first pays 3× the entry at a local open and 10× at an
-  invitational, second and third in proportion, and a **cash spot for
-  fourth** (a quarter of the entry at a local, half at an invitational)
-  — and a bigger entry fee (twenty to forty dollars at a local, up to two
+  regional classic, a major, an iconic invitational — a bigger field and
+  a bigger entry fee (twenty to forty dollars at a local, up to two
   hundred and fifty at an invitational), never more than the wallet holds.
-* **The purse is an isolated bet** like every other wager here. The odds
-  of first to fourth stand in the ratio 1 : 1.4 : 1.8 : 2.2 and are
-  scaled per tier so the expected return of an entry is the game RTP to
-  the cent — asserted when the game loads. The place is **drawn when the
-  fee is paid**, and the tournament is staged to end that way.
+* **The purse is one round at the house** on the entry fee, like every
+  other wager here, and the place is read off what it pays
+  (`rtp.js tournamentBet`, `TOURNEY_STEPS`): two and a half times the fee
+  and more is **first**, the fee back and more second, half of it third,
+  anything at all the **cash spot for fourth**, nothing no place. The
+  purse is what the round paid, held back from the wallet shown until the
+  weigh-in. The place is **fixed when the fee is paid**, and the
+  tournament is staged to end that way.
 * **Rules.** Each tournament targets something: a family of these waters
   (any trout, any catfish, any perch and walleye …), the bottom feeders,
   a single species, only fish over so many kilograms, or the heaviest
@@ -494,17 +552,19 @@ their ways. A tournament is **a minute** of fishing.
 * **Weights in the fish.** A $1 weight can be slipped into the basket at
   any time from the panel, and each adds a little to what the scales
   read (a fortieth of the leading basket, a fifth of a kilo at least).
-  Each weight is a **$1 wager of its own**: with odds of RTP over the
-  next prize step the judge looks the other way and the entitlement
-  moves up a place, and everything in the fish so far is as good as
-  honest — the field is re-staged over it. The cash spot for fourth is
-  what makes the first step cheap: at a local open it is five to ten
-  dollars, so a place is bought for about six dollars on average, and
-  each step up the podium costs what its prize step is worth. Already
-  entitled to first, a weight buys a draw from the ordinary paytable
-  instead, paid with the purse as the sponsors' bonus. Either way every
-  dollar returns the RTP in expectation, whatever the player does with
-  it. But stuff **past** what the entitlement allows and the judge finds
+  Each weight is a **$1 round of its own at the house**, and whatever it
+  pays **joins the purse**: when the purse crosses the next step of the
+  fee (half of it, the fee back, two and a half times it) the judge
+  looks the other way and the entitlement moves up a place, and
+  everything in the fish so far is as good as honest — the field is
+  re-staged over it. A weight at the top of the house's ladder pays
+  twenty dollars, so the cheap steps are the low ones — out of no place
+  into the cash spot takes any win at all, and from fourth to third half
+  the fee — while a step up the podium at a big invitational takes a run
+  of them. Already entitled to first, a weight's win is simply more
+  purse, the sponsors' bonus. Every dollar is the same bet at the same
+  house, whatever the player does with it. But stuff **past** what the
+  entitlement allows and the judge finds
   the weights at the weigh-in: the crowd, the shout, the flashing —
   disqualified from the place claimed, and paid only for the place the
   honest catch (plus whatever was laundered) truly held, which for
@@ -937,8 +997,10 @@ vendor/three.module.js  vendored Three.js
 vendor/addons/          vendored GLTFLoader
 assets/boats/           boat models (.glb) + store portraits (.png)
 assets/crew/            the four rigged fishermen (.glb), atlas classed for recolouring
+test/rollerzcheck.mjs   the house protocol under a mock Rollerz SDK (headless Chromium)
+test/smoke.mjs          the money flows on the local paytable; no house off localhost
 src/
-  config.js    all tuning knobs: RTP paytable, costs, lures, nets, camera
+  config.js    all tuning knobs: costs, lures, nets, camera; the development-only paytable
   boats.js     the nine-hull catalog: stats, unlocks, rod mounts
   hullshapes.js procedural hulls for boats with no modelled GLB
   player.js    cash and the owned/equipped boat (persisted)
@@ -952,7 +1014,8 @@ src/
   fishmodels.js procedural per-species fish prefabs (bodies, fins, skins)
   fishicons.js 2D species icons rendered from the 3D prefabs
   dex.js       the Fishopedia overlay
-  rtp.js       RTP engine: wager/earn ledger + catch resolution
+  backend.js   the house: the Rollerz SDK (Single Shot rounds) or, on localhost only, the development paytable
+  rtp.js       the betting engine: one round per wager, the spent/earned ledger, prize → fish / purse / place
   noise.js     seeded value noise / fbm
   regions.js   the named biome cells, the coast and salinity, the climates
   terrain.js   the ground: per-biome heights, the ocean floor, built features, landmarks

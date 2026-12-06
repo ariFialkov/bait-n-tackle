@@ -8,6 +8,9 @@ export const MODEL_EXT = 'glb';
 
 export const CONFIG = {
   // --- Economy / RTP ---
+  // In play, every wager is one round at the house (backend.js, the Rollerz
+  // Single Shot engine) and the PAYTABLE below is NOT used: it is the local
+  // paytable for development and the test harness (localhost, ?math=local).
   // Every bet is ISOLATED: when it resolves, a payout multiplier is drawn
   // from PAYTABLE below (expected value = RTP) against that bet's stake
   // alone. Nothing about the player's history, position, or skill changes

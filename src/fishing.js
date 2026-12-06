@@ -24,6 +24,7 @@ import { clamp, lerp } from './noise.js';
 import { HookedFish } from './hookedfish.js';
 import { poolFor, speciesInTiers } from './fishdata.js';
 import { HAUL_TOAST_MS, TOAST_FADE_MS } from './hud.js';
+import { cents } from './backend.js';
 
 const SNAP_S = 1.0;            // a parted line whipping back and settling
 const POT_WAIT_S = 2.5;        // how long a pot waits on deck for a hand to take it
@@ -298,7 +299,8 @@ export class Fishing {
     if (this.boat.trawling) { say('Stow the net to cast'); return false; }
     const line = this.lines.find((l) => !l.busy);
     if (!line) { say('Every rod is already out'); return false; }
-    if (!this.match && this.player.balance < this.lure.cost) {
+    if (!this.match && !this.rtp.canPlay()) { say('The house is not open — nothing can be staked'); return false; }
+    if (!this.match && this.player.shown < this.lure.cost) {
       say(`Need $${this.lure.cost} to land a fish on the ${this.lure.name}`);
       return false;
     }
@@ -352,9 +354,11 @@ export class Fishing {
 
   pull(line, power, quiet = false) {
     if (line.biting && !line.hooked) {
-      // The hook sets: settle the bet here and now. Everything after this is
-      // presentation — the fish is already bought and paid for.
-      if (!this.setHook(line, quiet)) return;
+      // The hook sets: the bet goes to the house here and now. Everything
+      // after this is presentation — the fish is bought and paid for the
+      // moment the house answers.
+      this.setHook(line, quiet);
+      return;
     }
     // A hand on the crank moves far more line than a deckhand's steady
     // cranking does — `quiet` is exactly the crew and the auto-reel, and
@@ -374,29 +378,41 @@ export class Fishing {
   }
 
   /**
-   * Resolve the cast's isolated bet and put the fish it produced on the line.
-   * Money moves exactly once, here. Returns false if the stake cannot be
-   * covered, in which case the fish is never hooked and nothing is charged.
+   * Resolve the cast's isolated bet at the house and put the fish it paid
+   * for on the line. Money moves exactly once, there. Returns false if the
+   * stake cannot be covered or the house does not answer, in which case
+   * the fish is never hooked and nothing is charged.
    */
-  setHook(line, quiet = false) {
+  async setHook(line, quiet = false) {
     if (this.match) return this.setMatchHook(line, quiet);
     const cost = line.wager;
-    if (this.player.balance < cost) {
+    if (!this.rtp.canPlay()) {
+      this.hud.hint('No connection to the house — it slipped the hook', 3200);
+      line.end();
+      return false;
+    }
+    if (this.player.shown < cost) {
       this.hud.hint('No cash for the tackle — it slipped the hook');
       line.end();
       return false;
     }
     line.hooked = true;
     line.biting = false;
+    line.hooking = true;
     this.hud.setBite(this.lines.some((l) => l.biting));
 
-    this.player.balance -= cost;
-    this.rtp.wager(cost);
-    const c = this.rtp.resolveBet(cost, 0, LURES[line.lureIndex].tiers[1], Math.random, this.poolAt(line.pos.x, line.pos.z));
-    this.rtp.book(c.value);
-    // Banked on the hook rather than at the rail, so quitting, a snapped rod
-    // or a closed tab can never destroy a bet the player has already won.
-    this.player.bank(c);
+    // The round is played and collected before the fish is shown: banked on
+    // the hook rather than at the rail, so quitting, a snapped rod or a
+    // closed tab can never destroy a bet the player has already won.
+    let c;
+    try { c = await this.rtp.resolveBet(cost, 0, LURES[line.lureIndex].tiers[1], Math.random, this.poolAt(line.pos.x, line.pos.z)); }
+    catch (e) {
+      line.hooking = false;
+      if (line.busy) { line.end(); this.hud.hint('The house did not answer — it slipped the hook, nothing staked', 3400); }
+      return false;
+    }
+    line.hooking = false;
+    if (!line.busy) return true;              // reeled in or cut meanwhile: the prize is banked all the same
     line.catch = c;
     line.catchWager = cost;
     line.fish = new HookedFish(this.scene, c.species, c.sizeMult);
@@ -500,7 +516,8 @@ export class Fishing {
     }
     if (this.activeLines) { this.hud.hint('Reel your lines in before trawling'); return; }
     if (!this.boat.trawling) {
-      if (this.player.balance <= 0) { this.hud.hint('No funds to trawl'); return; }
+      if (!this.rtp.canPlay()) { this.hud.hint('The house is not open — nothing can be staked'); return; }
+      if (this.player.shown <= 0) { this.hud.hint('No funds to trawl'); return; }
     }
     this.boat.setTrawling(!this.boat.trawling, this.trawlNet);
     this.hud.setTrawling(this.boat.trawling, this.trawlNet);
@@ -515,9 +532,16 @@ export class Fishing {
   }
 
   stopTrawl(msg) {
+    const was = this.boat.trawling;
     this.boat.setTrawling(false);
     this.hud.setTrawling(false);
     if (msg) this.hud.hint(msg);
+    // The net comes in with whatever it has run up since the last haul:
+    // that stake is played now, as its own round. Nothing paid is lost.
+    if (was && this.trawlCostAcc >= 0.01) this.resolveTrawlCatch();
+    this.trawlDistAcc = 0;
+    this.trawlCostAcc = 0;
+    this.trawlCostRemainder = 0;
   }
 
   updateTrawl(dt) {
@@ -526,15 +550,17 @@ export class Fishing {
     this.lastPos.set(p.x, p.z);
     if (!this.boat.trawling || moved <= 0.001) return;
 
+    // The net's running cost is taken in whole cents (the fraction carries
+    // over), and never from a purse held back for a finish.
     const cost = moved * this.trawlNet.costPerM + this.trawlCostRemainder;
-    const spend = Math.min(cost, this.player.balance);
-    this.trawlCostRemainder = 0;
+    const whole = Math.floor(cost * 100 + 1e-7) / 100;
+    const spend = Math.max(0, Math.min(whole, cents(this.player.shown)));
+    this.trawlCostRemainder = spend < whole ? 0 : cost - whole;
     if (spend > 0) {
-      this.player.balance -= spend;
-      this.rtp.wager(spend);
-      this.trawlCostAcc += spend;
+      this.player.balance = cents(this.player.balance - spend);   // prepaid: the round is played on it at the haul
+      this.trawlCostAcc = cents(this.trawlCostAcc + spend);
     }
-    if (this.player.balance <= 0) return this.stopTrawl('Out of funds — net stowed');
+    if (this.player.shown < 0.01) return this.stopTrawl('Out of funds — net stowed');
 
     this.trawlDistAcc += moved;
     if (this.trawlDistAcc >= this.trawlNextCatch) {
@@ -545,10 +571,17 @@ export class Fishing {
     }
   }
 
-  resolveTrawlCatch() {
+  async resolveTrawlCatch() {
     const stake = this.trawlCostAcc;
-    if (stake <= 0) return;
-    const payout = this.rtp.samplePayout(stake);
+    if (stake < 0.01) return;
+    let payout;
+    try { payout = await this.rtp.haul(stake, { prepaid: true }); }
+    catch (e) {
+      // Not played: what the net ran up comes back.
+      this.player.balance += stake; this.player.save();
+      this.hud.hint('The house did not answer — the haul\'s stake comes back', 3400);
+      return;
+    }
 
     const n = CONFIG.TRAWL_FISH_MIN +
       Math.floor(Math.random() * (CONFIG.TRAWL_FISH_MAX - CONFIG.TRAWL_FISH_MIN + 1));
@@ -563,11 +596,9 @@ export class Fishing {
       const c = this.rtp.describeCatch(payout * (cuts[i] / cutSum), 0, maxTier, Math.random, this.poolAt(this.boat.pos.x, this.boat.pos.z));
       catches.push(c);
       total += c.value;
-      this.player.bank(c);
       // Already paid for: show it in the bag for as long as the notice is up.
       this.boat.net?.addCatch(c.species, c.sizeMult, HAUL_TOAST_MS / 1000, TOAST_FADE_MS / 1000);
     }
-    this.rtp.book(total);
     this.hud.showTrawlHaul(catches, total);
     const best = catches.reduce((a, b) => (b.value > a.value ? b : a));
     if (best.value >= CONFIG.BIGCATCH_MIN_VALUE) this.hud.showBigCatch(best);
@@ -585,7 +616,8 @@ export class Fishing {
     }
     const gear = this.potGear;
     const stake = gear.stake;
-    if (this.player.balance < stake) {
+    if (!this.rtp.canPlay()) { this.hud.hint('The house is not open — nothing can be staked'); return; }
+    if (this.player.shown < stake) {
       this.hud.hint(`Need $${stake.toFixed(2)} to bait a ${gear.name.toLowerCase()}`);
       return;
     }
@@ -597,9 +629,8 @@ export class Fishing {
       this.hud.hint('Too shallow to set a pot here');
       return;
     }
-    // The stake is paid now; the bet resolves when the pot is collected.
+    // The stake is paid now; the round is played when the pot is collected.
     this.player.balance -= stake;
-    this.rtp.wager(stake);
 
     const pot = this.buildPot(gear);
     pot.gear = gear;
@@ -817,12 +848,15 @@ export class Fishing {
         pot.mesh.position.y = rail.y * k + Math.sin(k * Math.PI) * 0.9;
         pot.cage.position.y = -0.35 + 0.2 * k;
         pot.mesh.rotation.z = -pot.side * 0.3 * Math.sin(k * Math.PI);
-        if (k >= 1) {
+        // Over the rail once the house has answered (it holds there until then).
+        if (k >= 1 && pot.result) {
           this.hauls.splice(i, 1);
           this.potGroup.remove(pot.mesh, pot.splash);
           const r = pot.result;
-          this.hud.showPotHaul(r.catches, r.total);
-          if (r.best.value >= CONFIG.BIGCATCH_MIN_VALUE) this.hud.showBigCatch(r.best);
+          if (!r.failed) {
+            this.hud.showPotHaul(r.catches, r.total);
+            if (r.best && r.best.value >= CONFIG.BIGCATCH_MIN_VALUE) this.hud.showBigCatch(r.best);
+          }
           continue;
         }
       }
@@ -847,9 +881,16 @@ export class Fishing {
     this.hauls.push(pot);
   }
 
-  /** Settle a pot's bet: money moves once, here; the haul is shown later. */
-  resolvePot(pot) {
-    const payout = this.rtp.samplePayout(pot.stake);
+  /** Settle a pot's bet at the house: money moves once, there; the haul is shown later. */
+  async resolvePot(pot) {
+    let payout;
+    try { payout = await this.rtp.haul(pot.stake, { prepaid: true }); }
+    catch (e) {
+      this.player.balance += pot.stake; this.player.save();
+      pot.result = { catches: [], total: 0, best: null, failed: true };
+      this.hud.hint('The house did not answer — the pot\'s stake comes back', 3400);
+      return;
+    }
     const n = 1 + Math.floor(Math.random() * 2);
     const cuts = Array.from({ length: n }, () => 0.4 + Math.random());
     const cutSum = cuts.reduce((a, b) => a + b, 0);
@@ -862,9 +903,7 @@ export class Fishing {
       const c = this.rtp.describeCatch(payout * (cuts[k] / cutSum), 0, maxTier, Math.random, this.poolAt(pot.x, pot.z));
       catches.push(c);
       total += c.value;
-      this.player.bank(c);
     }
-    this.rtp.book(total);
     this.hud.setPots(this.pots.length);
     const best = catches.reduce((a, b) => (b.value > a.value ? b : a));
     pot.result = { catches, total, best };

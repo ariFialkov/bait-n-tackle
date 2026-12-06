@@ -31,6 +31,7 @@ function migrateKey(id) {
 export class Player {
   constructor() {
     this.balance = CONFIG.START_BALANCE;
+    this.pending = 0;              // prizes banked but not yet shown (a purse paid at the finish)
     this.boatId = DEFAULT_BOAT;
     this.owned = [DEFAULT_BOAT];
     this.autoReel = false;
@@ -39,19 +40,21 @@ export class Player {
 
   get boat() { return resolveBoat(this.boatId); }
 
+  /** The wallet as the player sees it: what is banked, less what is still to be revealed. */
+  get shown() { return this.balance - this.pending; }
+
+  /** A held-back prize is shown now. */
+  reveal(amount) { this.pending = Math.max(0, this.pending - amount); }
+
   has(id) { return this.owned.includes(id); }
 
-  /** Pay a landed catch straight into the balance. */
-  bank(c) {
-    this.balance += c.value;
-    this.save();
-    return c.value;
-  }
+  // There is no way to pay a catch straight into the wallet: every prize
+  // arrives through the betting engine (rtp.js), from a round at the house.
 
-  /** Buy a skin by its key ("cuddy:cherry-red"). */
+  /** Buy a skin by its key ("cuddy:cherry-red") — out of the wallet shown, never a purse held back. */
   buy(key) {
     const b = resolveBoat(key);
-    if (!b || b.key !== key || this.has(key) || this.balance < b.price) return false;
+    if (!b || b.key !== key || this.has(key) || this.shown < b.price) return false;
     this.balance -= b.price;
     this.owned.push(key);
     this.save();

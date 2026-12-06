@@ -3,3 +3,4 @@ package-lock.json
 dist/
 bait-n-tackle.zip
 .DS_Store
+.claude/

@@ -10,6 +10,7 @@ import { BOATS } from './boats.js';
 import { AmbientFish } from './fish.js';
 import { CameraRig } from './cameraRig.js';
 import { RTPEngine } from './rtp.js';
+import { chooseBackend } from './backend.js';
 import { Fishing } from './fishing.js';
 import { Input } from './input.js';
 import { HUD } from './hud.js';
@@ -227,7 +228,10 @@ ambientFish.setFocus(start.x, start.z);
 const rig = new CameraRig(camera);
 const hud = new HUD();
 const dex = new Dex();
-const rtp = new RTPEngine();
+// The house: the Rollerz SDK when its script is on the page; the game's own
+// paytable only on localhost (or ?math=local); otherwise no wagers at all.
+const backend = chooseBackend();
+const rtp = new RTPEngine(backend, player);
 const fishing = new Fishing(scene, boat, lake, rtp, hud, player);
 const tender = new Tender(scene, lake, rtp, player, hud);
 const crew = new CrewDirector(scene, boat, tender, fishing);
@@ -373,7 +377,8 @@ hud.onTenderSend = (bag) => {
   const total = bag.reduce((a, n, i) => a + n * LURES[i].cost, 0);
   const count = bag.reduce((a, n) => a + n, 0);
   if (!count) { hud.hint('Pick some bait to send it out with'); return; }
-  if (player.balance < total) { hud.hint('Not enough cash to cover that bag of bait'); return; }
+  if (!rtp.canPlay()) { hud.hint('The house is not open — nothing can be staked'); return; }
+  if (player.shown < total) { hud.hint('Not enough cash to cover that bag of bait'); return; }
   if (atHelmOfTender()) { helm = boat; fishing.setVessel(boat); rig.setBoatLength(boat.spec.length); hud.setBoat(boat.spec); }
   // The bag is a spending limit, not a charge: each landed fish draws its
   // bait's stake from it exactly as a player cast would.
@@ -383,7 +388,9 @@ hud.onTenderSend = (bag) => {
 };
 hud.bindNewRound(() => {
   rtp.reset();
-  if (player.balance < 1) {
+  // A fresh bankroll is a thing of the local paytable only: with the house,
+  // the wallet is the platform's.
+  if (backend && backend.kind === 'local' && player.balance < 1) {
     player.balance = CONFIG.START_BALANCE;
     player.save();
     hud.hint('Fresh bankroll — good luck out there!');
@@ -400,7 +407,17 @@ const input = new Input(canvas, camera, () => boat.netHit, {
   tap: () => {},
 });
 
-hud.showMenu(() => {
+hud.showMenu(async () => {
+  // The house is opened before the first cast: the SDK initialised with the
+  // Single Shot engine and the game opened. Without it nothing can be staked.
+  if (!backend) { hud.hint('No connection to the house: this page carries no Rollerz SDK (local math is for localhost only)', 7000); return false; }
+  if (!backend.ready) {
+    hud.hint('Opening the house…', 2500);
+    try { await backend.init(); }
+    catch (e) { hud.hint(`Could not open the house: ${(e && e.message) || e}`, 7000); return false; }
+    const b = await backend.balance();
+    if (typeof b === 'number') { player.balance = b; player.pending = 0; player.save(); }
+  }
   state = 'play';
   rig.startGame();
   input.enabled = true;
@@ -546,7 +563,7 @@ function frame() {
   if (state === 'play') minimap.update(eye.x, eye.z, (helm === tender ? tender : boat).heading, lake.docks, npcs.mapDots());
   tick('minimap');
 
-  hud.setWallet(player.balance, rtp.netRound());
+  hud.setWallet(player.shown, rtp.netRound());
   hud.setTenderChip(tender);
   // The ship panel follows the tender through the crane's own timing.
   if (tender.state !== lastTenderState) { lastTenderState = tender.state; refreshShipPanel(); }
@@ -567,7 +584,7 @@ frame();
 
 // Debug/test handle (harmless in production).
 window.BNT = {
-  tourneys,
+  tourneys, backend,
   hud, rtp, fishing, boat, tender, crew, player, dex, marina, docks, lake, rig, SPECIES,
   equipBoat, refreshShipPanel, separateHulls, labels, climate, minimap, npcs, start, BIOMES,
   renderer, scene, camera, sun, ambientFish,

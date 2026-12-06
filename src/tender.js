@@ -445,7 +445,7 @@ export class Tender {
   pickBait() {
     const usable = [];
     for (let i = 0; i < this.bag.length; i++) {
-      if (this.bag[i] > 0 && this.player.balance >= LURES[i].cost) usable.push(i);
+      if (this.bag[i] > 0 && this.player.shown >= LURES[i].cost) usable.push(i);
     }
     if (!usable.length) return -1;
     let total = 0;
@@ -576,19 +576,18 @@ export class Tender {
 
     if (Math.random() >= chance) return;          // nothing took — free
 
-    // A fish is landed: the stake is placed now, exactly as for the player —
-    // charged against real cash, and that bait is gone from the bag.
+    // A fish is landed: the stake goes to the house now, exactly as for the
+    // player, and that bait is gone from the bag. Paid the instant it is
+    // landed rather than carried home, so a run that is interrupted
+    // (quitting, recalling, a dead battery) can never destroy value the
+    // player has already staked for. If the house does not answer, the
+    // bait is back in the bag and nothing was staked.
+    if (!this.rtp.canPlay()) return;
     this.bag[li]--;
     this.spent += lure.cost;
-    this.player.balance -= lure.cost;
-    this.rtp.wager(lure.cost);
-    const c = this.rtp.resolveBet(lure.cost, 0, lure.tiers[1], Math.random, poolFor(this.lake.waterKind(this.pos.x, this.pos.z)));
-    this.rtp.book(c.value);
-    // Paid the instant it is landed rather than carried home, so a run that
-    // is interrupted (quitting, recalling, a dead battery) can never destroy
-    // value the player has already staked for.
-    this.player.bank(c);
-    this.catches.push(c);
+    this.rtp.resolveBet(lure.cost, 0, lure.tiers[1], Math.random, poolFor(this.lake.waterKind(this.pos.x, this.pos.z)))
+      .then((c) => { this.catches.push(c); })
+      .catch(() => { this.bag[li]++; this.spent -= lure.cost; });
   }
 
   /** The run is over when the bag is empty, or the cash cannot cover what is left. */

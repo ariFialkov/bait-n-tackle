@@ -32,7 +32,7 @@
 // returns the RTP in expectation whatever the player does with it.
 
 import * as THREE from 'three';
-import { TOURNEY_TIERS } from './rtp.js';
+import { TOURNEY_TIERS, TOURNEY_STEPS, placeFor } from './rtp.js';
 import { CONFIG } from './config.js';
 import { speciesInTiers, poolFor } from './fishdata.js';
 import { BOATS } from './boats.js';
@@ -101,7 +101,7 @@ export class Tournaments {
     if (this.live || this.npcs.challenge) return null;
     const since = this.time - this.lastAt;
     if (since < MIN_GAP_S || this.marinasSince < 2) return null;
-    if (this.player.balance < TOURNEY_TIERS.local.fee[0]) return null;
+    if (this.player.shown < TOURNEY_TIERS.local.fee[0]) return null;
     const chance = since >= LONG_GAP_S ? 0.7 : Math.min(0.6, 0.12 + 0.11 * (this.marinasSince - 2));
     if (this.rng() >= chance) return null;
     return this.hostAt(dock);
@@ -194,7 +194,11 @@ export class Tournaments {
     }
     const seconds = opts.seconds || CLOCK_S;
     const field = opts.field || tier.field;
-    return { dock, key: dockKey(dock), tierId, tier, fee, prizes: tier.mult.map((m) => fee * m), rules, hull, stock, target, counts, golden, seconds, field, title: `${tier.name} · ${dock.name}`, boats: [], deco: null, crowd: [], firstSeen: null, declined: false };
+    // The purse is whatever the house pays on the entry's round; the card
+    // says how high its ladder goes where that is known.
+    const ladder = this.rtp.backend && this.rtp.backend.ladder;
+    const purseText = ladder ? `the purse is the house's round on the entry: up to ${Math.max(...ladder)}× it` : 'the purse is the house\'s round on the entry';
+    return { dock, key: dockKey(dock), tierId, tier, fee, purseText, rules, hull, stock, target, counts, golden, seconds, field, title: `${tier.name} · ${dock.name}`, boats: [], deco: null, crowd: [], firstSeen: null, declined: false };
   }
 
   /**
@@ -304,21 +308,24 @@ export class Tournaments {
   eligible(spec = this.offer) {
     if (!spec) return { ok: false, why: '' };
     if (spec.hull && this.player.boat.hullId !== spec.hull) return { ok: false, why: `${BOATS.find((b) => b.id === spec.hull).name} class only — swap boats at the marina` };
-    if (this.player.balance < spec.fee) return { ok: false, why: 'Not enough in the wallet for the entry' };
+    if (!this.rtp.canPlay()) return { ok: false, why: 'No connection to the house' };
+    if (this.player.shown < spec.fee) return { ok: false, why: 'Not enough in the wallet for the entry' };
     return { ok: true, why: '' };
   }
 
-  /** The fee is paid, the place drawn, the field sent out, lines in. */
-  enter() {
+  /** The fee goes to the house, the place is read off what its round paid, the field is sent out, lines in. */
+  async enter() {
     const spec = this.offer; if (!spec) return false;
     const el = this.eligible(spec);
     if (!el.ok) { this.hud.hint(el.why, 3200); return false; }
     this.hideCard();
-    this.player.balance -= spec.fee; this.rtp.wager(spec.fee); this.player.save();
-    const draw = this.rtp.tournamentBet(spec.fee, spec.tierId, this.rng);
+    let draw;
+    try { draw = await this.rtp.tournamentBet(spec.fee); }
+    catch (e) { this.hud.hint('The house did not answer — no entry taken', 3400); if (!this.live && this.hosting.has(spec.key)) this.showCard(spec); return false; }
+    if (this.live) return false;
     const T = this.live = {
       ...spec, t: 0, limit: spec.seconds, place: draw.place, place0: draw.place, payout: draw.payout,
-      honest: 0, laundered: 0, weights: 0, weightsKg: 0, bonus: 0, catches: 0, best: null,
+      honest: 0, laundered: 0, weights: 0, weightsKg: 0, bonus: 0, catches: 0, best: null, purse: draw.payout,
       order: null, goldenPlan: false, goldenAt: 0, goldenSent: false, done: false,
     };
     // Off the podium and the cash spot, the player still finishes somewhere: mid-field.
@@ -359,8 +366,8 @@ export class Tournaments {
   }
 
   // --- the live tournament ---
-  /** The prize a place pays, in dollars (fifth and beyond: nothing). */
-  prizeFor(T, place) { return place >= 1 && place <= 4 ? T.prizes[place - 1] : 0; }
+  /** Is a place a paid one? (First to fourth; the purse is the house's.) */
+  paid(place) { return place >= 1 && place <= 4; }
 
   /** What the player's basket weighs at the scales: honest catch plus the weights. */
   scaleKg(T) { return T.honest + T.weightsKg; }
@@ -384,25 +391,28 @@ export class Tournaments {
   }
 
   /**
-   * A $1 weight, into the fish. It is a wager of its own: with odds of
-   * RTP over the next prize step the judge looks away and the entitlement
-   * moves up a place, and what is in the fish so far is as good as honest.
-   * Already entitled to first, it buys a draw from the paytable instead,
-   * paid with the purse as the sponsors' bonus. Either way E = RTP × $1.
+   * A $1 weight, into the fish. It is a round of its own at the house:
+   * whatever it pays joins the purse, and the entitlement is read off the
+   * purse as a multiple of the entry (the same steps as the entry's own
+   * round) — when that moves up a place the judge has looked away, and
+   * what is in the fish so far is as good as honest.
    */
-  dropWeight() {
+  async dropWeight() {
     const T = this.live; if (!T || T.done) return false;
-    if (this.player.balance < 1) { this.hud.hint('Not a dollar left for a weight', 2000); return false; }
-    this.player.balance -= 1; this.rtp.wager(1); this.player.save();
+    if (!this.rtp.canPlay()) { this.hud.hint('No connection to the house', 2000); return false; }
+    if (this.player.shown < 1) { this.hud.hint('Not a dollar left for a weight', 2000); return false; }
+    if (T.weighing) return false;             // one at a time
+    T.weighing = true;
+    let s;
+    try { s = await this.rtp.shot(1, { reveal: false }); }
+    catch (e) { T.weighing = false; this.hud.hint('The house did not answer — no weight went in', 2400); return false; }
+    T.weighing = false;
+    if (T.done) return true;
     const top = Math.max(this.scaleKg(T), ...T.boats.map((b) => b.kg));
     T.weights++; T.weightsKg += Math.max(WEIGHT_MIN_KG, WEIGHT_SHARE * top);
-    if (T.place > 1) {
-      const step = this.prizeFor(T, T.place - 1) - this.prizeFor(T, T.place);
-      const q = Math.min(1, CONFIG.RTP / Math.max(0.01, step));
-      if (this.rng() < q) { T.place--; T.payout = this.prizeFor(T, T.place); T.laundered = this.scaleKg(T); this.restage(T); }
-    } else {
-      T.bonus += this.rtp.samplePayout(1, this.rng);
-    }
+    T.purse += s.win; T.payout = T.purse;
+    const place = placeFor(T.purse / T.fee, TOURNEY_STEPS);
+    if (place < T.place) { T.place = place; T.laundered = this.scaleKg(T); this.restage(T); }
     this.hud.hint(`A weight down the gullet — ${this.scaleKg(T).toFixed(1)} kg on the scales`, 1600);
     this.hud.setTourney(T, this.boardOf(T));
     return true;
@@ -504,12 +514,13 @@ export class Tournaments {
       else b.kg = Math.min(b.kg, Math.max(0, base - 0.05));
     }
     const golden = reason === 'golden';
-    if (golden) { T.place = 1; T.payout = this.prizeFor(T, 1); for (const b of T.boats) { b.above = false; b.kg = Math.min(b.kg, Math.max(0, base - 0.05)); } }
+    if (golden) { T.place = 1; for (const b of T.boats) { b.above = false; b.kg = Math.min(b.kg, Math.max(0, base - 0.05)); } }
     const rows = this.boardOf(T);
     const shown = T.shownPlace;
-    const caught = !golden && this.prizeFor(T, shown) > this.prizeFor(T, T.place);
-    const payout = this.prizeFor(T, T.place) + T.bonus;
-    if (payout > 0) { this.player.balance += payout; this.rtp.book(payout); this.player.save(); }
+    // Caught: the scales show a paid place better than the one the purse earned.
+    const caught = !golden && this.paid(shown) && shown < T.place;
+    const payout = T.purse;
+    this.player.reveal(payout);
     T.finalPlace = caught ? T.place : shown; T.caught = caught; T.paid = payout; T.golden = golden ? T.golden : T.golden;
     T.climbed = T.place0 - T.place;
     this.lastResult = { tier: T.tierId, place: T.place, shown, caught, golden, payout, weights: T.weights, honest: T.honest, climbed: T.climbed };
