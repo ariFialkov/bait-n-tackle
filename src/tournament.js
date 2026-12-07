@@ -321,7 +321,7 @@ export class Tournaments {
     this.hideCard();
     let draw;
     try { draw = await this.rtp.tournamentBet(spec.fee); }
-    catch (e) { this.hud.hint('The house did not answer — no entry taken', 3400); if (!this.live && this.hosting.has(spec.key)) this.showCard(spec); return false; }
+    catch (e) { this.hud.hint(`${this.rtp.refusal()} — no entry taken`, 4200); if (!this.live && this.hosting.has(spec.key)) this.showCard(spec); return false; }
     if (this.live) return false;
     const T = this.live = {
       ...spec, t: 0, limit: spec.seconds, place: draw.place, place0: draw.place, payout: draw.payout,
@@ -405,7 +405,7 @@ export class Tournaments {
     T.weighing = true;
     let s;
     try { s = await this.rtp.shot(1, { reveal: false }); }
-    catch (e) { T.weighing = false; this.hud.hint('The house did not answer — no weight went in', 2400); return false; }
+    catch (e) { T.weighing = false; this.hud.hint(`${this.rtp.refusal()} — no weight went in`, 3200); return false; }
     T.weighing = false;
     if (T.done) return true;
     const top = Math.max(this.scaleKg(T), ...T.boats.map((b) => b.kg));

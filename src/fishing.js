@@ -408,7 +408,7 @@ export class Fishing {
     try { c = await this.rtp.resolveBet(cost, 0, LURES[line.lureIndex].tiers[1], Math.random, this.poolAt(line.pos.x, line.pos.z)); }
     catch (e) {
       line.hooking = false;
-      if (line.busy) { line.end(); this.hud.hint('The house did not answer — it slipped the hook, nothing staked', 3400); }
+      if (line.busy) { line.end(); this.hud.hint(`${this.rtp.refusal()} — it slipped the hook, nothing staked`, 4200); }
       return false;
     }
     line.hooking = false;
@@ -579,7 +579,7 @@ export class Fishing {
     catch (e) {
       // Not played: what the net ran up comes back.
       this.player.balance += stake; this.player.save();
-      this.hud.hint('The house did not answer — the haul\'s stake comes back', 3400);
+      this.hud.hint(`${this.rtp.refusal()} — the haul's stake comes back`, 4200);
       return;
     }
 
@@ -888,7 +888,7 @@ export class Fishing {
     catch (e) {
       this.player.balance += pot.stake; this.player.save();
       pot.result = { catches: [], total: 0, best: null, failed: true };
-      this.hud.hint('The house did not answer — the pot\'s stake comes back', 3400);
+      this.hud.hint(`${this.rtp.refusal()} — the pot's stake comes back`, 4200);
       return;
     }
     const n = 1 + Math.floor(Math.random() * 2);

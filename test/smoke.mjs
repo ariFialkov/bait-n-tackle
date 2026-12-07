@@ -33,6 +33,9 @@ const R = await page.evaluate(async () => {
   const tick = (ms = 10) => new Promise((r) => setTimeout(r, ms));
   const waitReady = async () => { for (let i = 0; i < 80 && npcs.boats.some((f) => !f.ready); i++) await tick(300); };
   const near = (a, b, eps = 0.011) => Math.abs(a - b) < eps;
+  // The start is open water the game chose; the trawl drives off it, so later bets go back there first.
+  const home = { x: boat.pos.x, z: boat.pos.z, h: boat.heading };
+  const goHome = (dx = 0, dz = 0) => { boat.placeAt(home.x + dx, home.z + dz, home.h); lake.settle(); step(2); };
   // The books must always agree: mirror == start + earned − spent, and shown == mirror − pending.
   const START = player.balance;
   const books = () => near(player.balance, START + rtp.earned - rtp.spent) && near(player.shown, player.balance - player.pending);
@@ -94,6 +97,7 @@ const R = await page.evaluate(async () => {
   }
   // 4. A pot: staked when set, one round when it is pulled; the haul shown is worth what it paid.
   {
+    goHome();
     const shown0 = player.shown, rounds0 = backend.rounds, earned0 = rtp.earned;
     const stake = fishing.potGear.stake;
     fishing.dropPot();
@@ -110,12 +114,14 @@ const R = await page.evaluate(async () => {
   }
   // 5. A race: the stake leaves at once, the purse is held back until the finish, then revealed.
   {
+    goHome();
     const f = npcs.spawnEncounter('moored'); await waitReady();
     f.state = 'idle'; f.timer = -1e9; f.endCast(); f.route = null; f.boat.placeAt(boat.pos.x + 9, boat.pos.z, 0);
+    // A race wants a named water 150–520 m off with a ≥220 m route: try at home, then a spiral of spots round it.
     let o = null;
-    for (let k = 0; k < 8 && !o; k++) {
+    for (let k = 0; k < 16 && !o; k++) {
       o = npcs.buildOffer(f, 'race', { pos: boat.pos });
-      if (!o) { boat.placeAt(boat.pos.x + 60, boat.pos.z + (k % 2 ? 60 : -60), 0); lake.settle(); step(2); f.boat.placeAt(boat.pos.x + 9, boat.pos.z, 0); }
+      if (!o) { const r = 90 * (1 + k / 3), a = k * 2.4; goHome(Math.cos(a) * r, Math.sin(a) * r); f.boat.placeAt(boat.pos.x + 9, boat.pos.z, 0); }
     }
     if (!o) R.race = { ok: false, why: 'no race offered here' };
     else {
@@ -156,11 +162,12 @@ const R = await page.evaluate(async () => {
     R.tourney.ok = entered && afterEntry.books && near(afterEntry.shown, -spec.fee) && near(afterEntry.pending, afterEntry.purse) && afterEntry.place === placeOf(afterEntry.purse / spec.fee)
       && afterDown.purse === afterEntry.purse && afterDown.weights === 0 && near(afterDown.shown, -spec.fee)
       && afterWeights.weights === 2 && afterWeights.rounds === 3 && afterWeights.purse >= afterEntry.purse - 1e-9 && near(afterWeights.shown, -spec.fee - 2)
-      && res && res.payout === afterWeights.purse && near(R.tourney.shownEnd, afterWeights.purse - spec.fee - 2) && R.tourney.pendingEnd === 0 && R.tourney.books;
+      && res && near(res.payout, afterWeights.purse) && near(R.tourney.shownEnd, afterWeights.purse - spec.fee - 2) && R.tourney.pendingEnd === 0 && R.tourney.books;
   }
   // 7. The tender fishes on the house too: each fish it lands is a round on its bait.
   {
     const rounds0 = backend.rounds, shown0 = player.shown;
+    goHome();                                             // off the marina: the tender wants open water alongside
     if (!player.has('seiner')) player.owned.push('seiner');
     await window.BNT.equipBoat('seiner');
     const launched = tender.launch(boat);

@@ -21,7 +21,7 @@ await ctx.addInitScript(() => {
   let seq = 1, balance = 500, inFlight = 0, overlap = 0, opened = false, inited = false;
   const sdk = {
     Engines: { SINGLE_SHOT: 'single-shot' },
-    __log: log, __queue: [], __failNext: 0, __delay: 0,
+    __log: log, __queue: [], __failNext: 0, __delay: 0, __collectFail: 0, __oddShape: 0, __refuseWith: 'mock: house down',
     __balance: () => balance,
     async init(opts) { log.push(['init', opts]); inited = true; },
     async openGame() { if (!inited) throw new Error('init first'); log.push(['openGame']); opened = true; },
@@ -31,7 +31,7 @@ await ctx.addInitScript(() => {
       if (typeof amount !== 'number' || !(amount > 0)) throw new Error('bad amount ' + amount);
       inFlight++; if (inFlight > 1) overlap++;
       await new Promise((r) => setTimeout(r, sdk.__delay));
-      if (sdk.__failNext > 0) { sdk.__failNext--; inFlight--; throw new Error('mock: house down'); }
+      if (sdk.__failNext > 0) { sdk.__failNext--; inFlight--; throw new Error(sdk.__refuseWith); }
       const band = sdk.__queue.length ? sdk.__queue.shift() : Math.floor(Math.random() * LADDER.length);
       const payout = LADDER[band];
       const multiple = payout === 0 ? 0 : payout * (0.97 + Math.random() * 0.06);
@@ -40,9 +40,10 @@ await ctx.addInitScript(() => {
       const roundId = 'r' + seq++;
       log.push(['play', amount, roundId, multiple, totalWinAmount]);
       inFlight--;
+      if (sdk.__oddShape > 0) { sdk.__oddShape--; return { id: roundId, outcome: { bandIndex: band } }; }   // a shape the game does not know
       return { roundId, totalWinAmount, data: { band, payout, multiple, params: { preset: 'classic', payouts: LADDER } } };
     },
-    async collect(roundId) { log.push(['collect', roundId]); },
+    async collect(roundId) { if (sdk.__collectFail > 0) { sdk.__collectFail--; log.push(['collectFail', roundId]); throw new Error('mock: collect refused'); } log.push(['collect', roundId]); },
     __overlap: () => overlap,
   };
   window.RollerzSDK = sdk;
@@ -107,6 +108,48 @@ const R = await page.evaluate(async () => {
     await tick(30);
     R.down = { busy: !!(line && line.busy), hooking: !!(line && line.hooking), catch: !!(line && line.catch), shownDelta: +(player.shown - shown0).toFixed(2), spentDelta: +(rtp.spent - spent0).toFixed(2) };
     R.down.ok = !R.down.busy && !R.down.catch && R.down.shownDelta === 0 && R.down.spentDelta === 0;
+  }
+  // 4b. The SDK's own reason reaches the player, so a refusal can be read off the screen.
+  {
+    const hints = []; const h = hud.hint.bind(hud); hud.hint = (m, ms) => { hints.push(String(m)); h(m, ms); };
+    sdk.__failNext = 1; sdk.__refuseWith = 'mock: insufficient funds (demo)';
+    const line = await cast();
+    await tick(30);
+    hud.hint = h;
+    R.reason = { hint: hints.find((m) => /house/i.test(m)) || null, lastError: backend.lastError };
+    R.reason.ok = !!R.reason.hint && R.reason.hint.includes('insufficient funds (demo)') && !(line && line.busy);
+    sdk.__refuseWith = 'mock: house down';
+  }
+  // 4c. A collect that fails never un-plays the round: the fish is still paid, and the collect is tried again before the next play.
+  {
+    const shown0 = player.shown;
+    sdk.__collectFail = 1; sdk.__queue.push(3);
+    const line = await cast();
+    const c = line && line.catch;
+    const afterFail = { catch: !!c, value: c && c.value, win: c && c.shot.win, uncollected: backend.uncollected.slice(), shownDelta: +(player.shown - shown0).toFixed(2) };
+    line && line.end();
+    sdk.__queue.push(2);
+    const line2 = await cast();                            // the next play collects the one left behind first
+    const log = sdk.__log.map((e) => e[0] + (e[1] && typeof e[1] === 'string' ? ':' + e[1] : ''));
+    const failAt = log.lastIndexOf('collectFail:' + afterFail.uncollected[0]);
+    const retryAt = log.indexOf('collect:' + afterFail.uncollected[0], failAt);
+    const nextPlayAt = log.findIndex((e, i) => i > failAt && e.startsWith('play'));
+    R.collect = { ...afterFail, retried: retryAt > failAt, beforeNextPlay: retryAt > failAt && retryAt < nextPlayAt, leftNow: backend.uncollected.length };
+    R.collect.ok = afterFail.catch && Math.abs(afterFail.value - afterFail.win) < 0.005 && afterFail.uncollected.length === 1 && Math.abs(afterFail.shownDelta - (afterFail.win - fishing.lure.cost)) < 0.005 && R.collect.retried && R.collect.beforeNextPlay && R.collect.leftNow === 0 && !!(line2 && line2.catch);
+    line2 && line2.end();
+  }
+  // 4d. A round in a shape the game does not know is played all the same: counted as no win, the player warned.
+  {
+    const hints = []; const h = hud.hint.bind(hud); hud.hint = (m, ms) => { hints.push(String(m)); h(m, ms); };
+    const shown0 = player.shown, spent0 = rtp.spent;
+    sdk.__oddShape = 1; sdk.__queue.push(0);              // (a paying band here would put the mirror off the platform, which the books check would catch)
+    const line = await cast();
+    await tick(20);
+    hud.hint = h;
+    const c = line && line.catch;
+    R.shape = { catch: !!c, value: c && c.value, shownDelta: +(player.shown - shown0).toFixed(2), spentDelta: +(rtp.spent - spent0).toFixed(2), warned: hints.some((m) => /shape/i.test(m)) };
+    R.shape.ok = !!c && c.value === 0 && Math.abs(R.shape.shownDelta + fishing.lure.cost) < 0.005 && R.shape.spentDelta === fishing.lure.cost && R.shape.warned;
+    line && line.end();
   }
   // 5. Two rods bite at once: the rounds are played one after the other, never two in flight.
   {
@@ -184,7 +227,7 @@ const R = await page.evaluate(async () => {
   // 8. The ledger and the mirror agree with the platform.
   R.books = { spent: +rtp.spent.toFixed(2), earned: +rtp.earned.toFixed(2), net: +rtp.netRound().toFixed(2), mirror: +player.balance.toFixed(2), platform: sdk.__balance(), rounds: backend.rounds, plays: calls('play').length, collects: calls('collect').length };
   R.books.ok = Math.abs(R.books.mirror - R.books.platform) < 0.02 && R.books.plays === R.books.collects && R.books.rounds === R.books.plays && Math.abs(R.books.net - (R.books.earned - R.books.spent)) < 0.005;
-  R.ok = [R.open, R.cast, R.nothing, R.down, R.twoRods, R.race, R.raceLoss, R.tourney, R.books].every((x) => x && x.ok);
+  R.ok = [R.open, R.cast, R.nothing, R.down, R.reason, R.collect, R.shape, R.twoRods, R.race, R.raceLoss, R.tourney, R.books].every((x) => x && x.ok);
   return R;
 });
 R.pre = pre; R.pageErrors = errors;

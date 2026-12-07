@@ -101,9 +101,16 @@ fish, a purse, a placing):
   (`player.pending`): the stake leaves at once, the win is banked at once,
   and the HUD reveals it at the line or the scales. Nothing can be spent
   out of a held-back purse.
-- **If the house does not answer**, nothing is staked: the hook slips, the
-  haul's or the pot's stake comes back, the bait goes back in the bag, the
-  offer or the entry card comes back up, and the player is told.
+- **If the house refuses the stake** (`play` rejects), nothing is staked:
+  the hook slips, the haul's or the pot's stake comes back, the bait goes
+  back in the bag, the offer or the entry card comes back up, and the
+  player is told *with the SDK's own reason* in the hint. Once `play` has
+  resolved the round **is** played and is never un-played: a `collect`
+  that fails is retried before the next round and on a timer, and a result
+  in a shape the game does not recognise counts as no win with a warning
+  on screen. Every init, round, and failure is logged to the browser
+  console under `[house]`, which is the first place to look when a stake
+  is refused.
 - The game's own paytable (`CONFIG.PAYTABLE`) is **development math only**:
   it runs when there is no SDK on the page *and* the page is served from
   localhost (or asked for with `?math=local`). Anywhere else without the

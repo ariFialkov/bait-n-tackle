@@ -231,6 +231,7 @@ const dex = new Dex();
 // The house: the Rollerz SDK when its script is on the page; the game's own
 // paytable only on localhost (or ?math=local); otherwise no wagers at all.
 const backend = chooseBackend();
+if (backend) backend.onWarning = (text) => hud.hint(text, 6000);
 const rtp = new RTPEngine(backend, player);
 const fishing = new Fishing(scene, boat, lake, rtp, hud, player);
 const tender = new Tender(scene, lake, rtp, player, hud);

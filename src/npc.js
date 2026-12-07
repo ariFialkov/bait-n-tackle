@@ -1175,7 +1175,7 @@ export class NpcFleet {
     // race is won or lost; the long haul is placed, first to fourth.
     let r;
     try { r = o.kind === 'long' ? await this.rtp.placeBet(o.stake) : await this.rtp.sideBet(o.stake); }
-    catch (e) { this.hud.hint('The house did not answer — no bet placed', 3400); if (o.group) this.disperseGroup(o.group); return false; }
+    catch (e) { this.hud.hint(`${this.rtp.refusal()} — no bet placed`, 4200); if (o.group) this.disperseGroup(o.group); return false; }
     if (this.challenge) return false;         // one bet at a time
     const me = this.vessels[0];
     const limit = o.kind === 'fishing' ? o.seconds : o.kind === 'long' ? Math.max(420, Math.round(routeLength(o.route) / 3.2) + 120) : 240;

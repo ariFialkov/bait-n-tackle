@@ -55,6 +55,12 @@ export class RTPEngine {
   /** Is there a house to stake with? */
   canPlay() { return !!(this.backend && this.backend.ready); }
 
+  /** Why the last stake was refused, for a hint: "The house did not answer (reason)". */
+  refusal() {
+    const why = this.backend && this.backend.lastError;
+    return why ? `The house did not answer (${String(why).slice(0, 120)})` : 'The house did not answer';
+  }
+
   /**
    * One round for `stake` at the house: the stake leaves the wallet (unless
    * `prepaid`, when it already has), the round is played and collected,
