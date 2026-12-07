@@ -66,7 +66,7 @@ The game draws **no outcome of its own**. Every wager — a cast, a stretch
 of trawl, a pot, a bait the tender lands, a side bet, a tournament entry, a
 weight in a fish — is **one round at the Rollerz backend**, played through
 the platform's SDK in its *Single Shot* format: the stake goes in,
-`sdk.play(stake)`, and the multiple that comes back, times the stake, is
+`sdk.play(amount, { choice: 'shot' })`, and the multiple that comes back, times the stake, is
 the **total prize** the game then delivers for that bet alone. The code
 that does this is [`src/backend.js`](src/backend.js) (the house) and
 [`src/rtp.js`](src/rtp.js) (the betting engine that turns a prize into a
@@ -76,16 +76,38 @@ fish, a purse, a placing):
   (`https://test.rollerz.dev/sdk/sdk.global.js`; `./build.sh --sdk
   production` points a build at `rollerz.dev`). When the player presses
   **Set Sail** the game runs `sdk.init({ engineId: sdk.Engines.SINGLE_SHOT })`
-  and `sdk.openGame()` once, then takes the wallet from the platform's
-  balance when the SDK offers one. Nothing is asked of the house before
-  that press.
-- Each stake is `sdk.play(amount)` (rounded to the cent), then
-  `sdk.collect(roundId)` at once: the win is the player's the moment it is
-  drawn, and nothing the game shows afterwards — the reel, the net, the
-  race, the weigh-in — can lose it. Rounds are played one after another,
-  in the order they were asked for, never two in flight. The prize is
-  `result.totalWinAmount`, or `stake × result.data.multiple` when that is
-  absent.
+  and `sdk.openGame()` once. Nothing is asked of the house before that
+  press.
+- **Money at the SDK is in minor units** (cents: the session's
+  `currency.denomination`, 100), and **a stake must be one of the
+  session's `playAmounts`** — on the demo server 100, 200, 500, 1000,
+  2500, 5000, 10000, i.e. **$1, $2, $5, $10, $25, $50, $100**. The SDK
+  refuses any other amount before it reaches the server ("That amount
+  isn't available …"). So every price in the game is one of those steps:
+  lures $1 → $100, pots $2 / $10 / $50, a trawl haul $1 / $5 / $25 / $100
+  by net, side bets $10 / $25 / $50 / $100, tournament fees $10 → $100,
+  weights $1. `backend.stakes` holds the list read from `openGame`, and
+  `snapStake` fits a price to it; a stake off the list is refused before
+  the SDK with "$3 is not a stake the house takes". Currency is shown as
+  dollars (the demo reports EUR; it is ignored).
+- Each stake is `sdk.play(dollars × 100, { choice })`, then
+  `sdk.collect(roundId)` at once (the round answers `nextAction:
+  ['collect']`): the win is the player's the moment it is drawn, and
+  nothing the game shows afterwards — the reel, the net, the race, the
+  weigh-in — can lose it. Rounds are played one after another, in the
+  order they were asked for, never two in flight. The round answers
+  `{ roundId, balance, playAmount, totalWinAmount, nextAction, data:
+  { multiple, band, payout, params: { payouts } } }`; the prize is
+  `totalWinAmount ÷ 100`, and the preset's ladder is `params.payouts`.
+- **Balance.** Off the demo, the wallet is taken from `sdk.getPlayer()`
+  (`balance` in minor units). The demo (`session.mode === 'demo'`) plays
+  from a pretend float that is not the player's account, so there the
+  wallet starts from the locally saved balance (`backend.balance()` is
+  null).
+- **Forcing outcomes on the test host.** `sdk.getCheats()` lists
+  `NO_WIN`, `TOP_BAND`, `BAND_0` … per choice. Set
+  `BNT.backend.cheat = 'TOP_BAND'` in the console and the next round is
+  played with it (once).
 - **How a prize becomes the game.** A cast's fish is worth exactly the
   prize (a round that pays nothing is a tiddler worth nothing); a haul's
   fish split it; a race, a run or a fishing match is **won when the round
@@ -116,8 +138,9 @@ fish, a purse, a placing):
   localhost (or asked for with `?math=local`). Anywhere else without the
   SDK there is no house, and nothing can be staked.
 
-The protocol is checked by `node test/rollerzcheck.mjs` (a mock SDK of the
-documented shape under the real game) and the money flows by
+The protocol is checked by `node test/rollerzcheck.mjs` (a mock SDK in
+the real SDK's shape, as read from `sdk.global.js` and the demo server,
+under the real game) and the money flows by
 `node test/smoke.mjs` (the local paytable, and a page off localhost that
 must have no house). Both need `npm install` for the headless browser.
 
@@ -154,8 +177,10 @@ It changes how many bets you place, never what one pays.
 ### The two bets
 
 - **Trawling** costs per meter with the net down and scoops up whatever you
-  drive over. Four nets set the stakes — $0.06/m Skiff Net up to the $6/m
-  Deep Trawl — and each net's rating caps the biggest tier it can land.
+  drive over. Four nets set the stakes — the $0.06/m Skiff Net hauls in
+  every $1 it runs up, the Gill Net ($0.30/m) every $5, the Seine Net
+  ($1.50/m) every $25, the $6/m Deep Trawl every $100 — and each net's
+  rating caps the biggest tier it can land.
   Legend-tier fish never end up in a net. The net itself (`net.js`) is a
   cloth-physics funnel sized to the hull, towed on two warps and held open
   at the mouth as otter boards would — free cloth otherwise, so it lags,
@@ -168,7 +193,9 @@ It changes how many bets you place, never what one pays.
   as long as the haul notice is up, then fade out with it — the fish the
   bet already produced, shown after the fact.
 - **Casting** is the high-stakes bet. Pick one of 8 lures
-  ($1 Garden Worm → $200 Trophy Rig) and swipe. Pricier lures target
+  ($1 Garden Worm, $2 Spinner, $5 Spoon, $10 Jig, $25 Crankbait, $50 Live
+  Shad, $100 Big Swimbait or Trophy Rig — the Trophy Rig the only lure
+  for the Legend tier) and swipe. Pricier lures target
   proportionally bigger prize fish, and casting is the only way to land
   the four-figure Legend-tier sturgeon.
 
@@ -193,12 +220,14 @@ on your history, your position, or your skill:
   invitation to drop it for free and keep only the winners — cherry-picking
   your way past the paytable. So the hook is the point of no return, and the
   reel is presentation.
-- **Trawling** — each stretch of paid distance between catch events is its
-  own microbet, resolved against that stretch's cost alone. Location never
+- **Trawling** — the net's running cost is taken from the wallet as it
+  tows; each time it has run up the net's stake, the net comes in as one
+  round on exactly that stake. What it has run up short of a full haul
+  when it is stowed goes back in the wallet, unplayed. Location never
   affects trawl results.
 - **Pots** — the stake is paid when a pot is dropped and the bet resolves
   when it is collected, against that stake alone. Three pots set the stake
-  ($3 Crab Pot on fish scraps, $15 Lobster Trap on a whole herring, $75
+  ($2 Crab Pot on fish scraps, $10 Lobster Trap on a whole herring, $50
   Deep Cage on a mackerel); the bait, like a net's rating, only widens which
   species can be in the cage when it comes up — the bigger bait brings up
   bigger fish because the bigger stake is paying for them, never the other
@@ -431,9 +460,9 @@ seconds to answer:
   passed over, so a long haul is a run through the river systems, not a
   straight shot down the coast.
 
-The stake runs from ten to a hundred dollars, in fives, by the kind of
-bet: a race is ten to forty, a run through the rocks twenty-five to
-seventy, the long haul fifty to a hundred, and a fishing match goes by
+The stake is ten, twenty-five, fifty or a hundred dollars (the house's
+steps), by the kind of bet: a race is ten or twenty-five, a run through
+the rocks twenty-five or fifty, the long haul fifty or a hundred, and a fishing match goes by
 the fish — a match for a species worth a couple of dollars is a tenner,
 one for a fish worth hundreds is a hundred — never more than the wallet
 holds. Every side bet is **one round at the house** exactly like a
@@ -520,8 +549,9 @@ their ways. A tournament is **a minute** of fishing.
 
 * **Four tiers** by prestige (`rtp.js TOURNEY_TIERS`): a local open, a
   regional classic, a major, an iconic invitational — a bigger field and
-  a bigger entry fee (twenty to forty dollars at a local, up to two
-  hundred and fifty at an invitational), never more than the wallet holds.
+  a bigger entry fee, one of the house's steps (ten or twenty-five dollars
+  at a local, twenty-five or fifty at a regional, fifty or a hundred at a
+  major, a hundred at an invitational), never more than the wallet holds.
 * **The purse is one round at the house** on the entry fee, like every
   other wager here, and the place is read off what it pays
   (`rtp.js tournamentBet`, `TOURNEY_STEPS`): two and a half times the fee

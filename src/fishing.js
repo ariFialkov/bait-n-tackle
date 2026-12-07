@@ -152,9 +152,7 @@ export class Fishing {
     this.lines = [];
 
     // Trawl state
-    this.trawlDistAcc = 0;
-    this.trawlCostAcc = 0;
-    this.trawlNextCatch = this.rollTrawlInterval();
+    this.trawlCostAcc = 0;        // run up since the last haul, already out of the wallet
     this.trawlCostRemainder = 0;
     this.lastPos = new THREE.Vector2(boat.pos.x, boat.pos.z);
 
@@ -208,7 +206,7 @@ export class Fishing {
       return false;
     }
     this.netIndex = clamp(i, 0, NETS.length - 1);
-    this.hud.hint(`${this.trawlNet.name} — $${this.trawlNet.costPerM.toFixed(2)}/m`);
+    this.hud.hint(`${this.trawlNet.name} — $${this.trawlNet.costPerM.toFixed(2)}/m, a $${this.trawlNet.stake} haul`);
     return true;
   }
 
@@ -240,11 +238,6 @@ export class Fishing {
   }
 
   get activeLines() { return this.lines.filter((l) => l.busy).length; }
-
-  rollTrawlInterval() {
-    return CONFIG.TRAWL_CATCH_MIN_M +
-      Math.random() * (CONFIG.TRAWL_CATCH_MAX_M - CONFIG.TRAWL_CATCH_MIN_M);
-  }
 
   // ---------- swipes ----------
   /**
@@ -522,10 +515,9 @@ export class Fishing {
     this.boat.setTrawling(!this.boat.trawling, this.trawlNet);
     this.hud.setTrawling(this.boat.trawling, this.trawlNet);
     if (this.boat.trawling) {
-      this.trawlDistAcc = 0;
       this.trawlCostAcc = 0;
-      this.trawlNextCatch = this.rollTrawlInterval();
-      this.hud.hint(`${this.trawlNet.name} out — $${this.trawlNet.costPerM.toFixed(2)}/m`);
+      this.trawlCostRemainder = 0;
+      this.hud.hint(`${this.trawlNet.name} out — $${this.trawlNet.costPerM.toFixed(2)}/m, a $${this.trawlNet.stake} haul`);
     } else {
       this.hud.hint('Net stowed');
     }
@@ -536,10 +528,12 @@ export class Fishing {
     this.boat.setTrawling(false);
     this.hud.setTrawling(false);
     if (msg) this.hud.hint(msg);
-    // The net comes in with whatever it has run up since the last haul:
-    // that stake is played now, as its own round. Nothing paid is lost.
-    if (was && this.trawlCostAcc >= 0.01) this.resolveTrawlCatch();
-    this.trawlDistAcc = 0;
+    // What the net has run up short of a full haul was never played: it
+    // goes back in the wallet. Nothing paid is lost.
+    if (was && this.trawlCostAcc >= 0.01) {
+      this.player.balance = cents(this.player.balance + this.trawlCostAcc);
+      this.player.save();
+    }
     this.trawlCostAcc = 0;
     this.trawlCostRemainder = 0;
   }
@@ -562,18 +556,17 @@ export class Fishing {
     }
     if (this.player.shown < 0.01) return this.stopTrawl('Out of funds — net stowed');
 
-    this.trawlDistAcc += moved;
-    if (this.trawlDistAcc >= this.trawlNextCatch) {
-      this.resolveTrawlCatch();
-      this.trawlDistAcc = 0;
-      this.trawlCostAcc = 0;
-      this.trawlNextCatch = this.rollTrawlInterval();
+    // A full haul's worth run up: the net comes in, as one round on
+    // exactly the net's stake (an amount the house takes).
+    const stake = this.trawlNet.stake;
+    if (this.trawlCostAcc >= stake - 1e-9) {
+      this.trawlCostAcc = cents(this.trawlCostAcc - stake);
+      this.resolveTrawlCatch(stake);
     }
   }
 
-  async resolveTrawlCatch() {
-    const stake = this.trawlCostAcc;
-    if (stake < 0.01) return;
+  async resolveTrawlCatch(stake = this.trawlNet.stake) {
+    if (!(stake > 0)) return;
     let payout;
     try { payout = await this.rtp.haul(stake, { prepaid: true }); }
     catch (e) {

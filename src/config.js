@@ -30,8 +30,6 @@ export const CONFIG = {
   BIGCATCH_MIN_VALUE: 50,    // $ value that triggers the big-catch reveal
 
   // --- Trawling ---
-  TRAWL_CATCH_MIN_M: 9,      // distance window between trawl catch events
-  TRAWL_CATCH_MAX_M: 22,
   TRAWL_FISH_MIN: 1,         // fish per catch event
   TRAWL_FISH_MAX: 3,
   TRAWL_RARE_TIER_CHANCE: 0.06, // small chance of one tier above the net's rating
@@ -109,33 +107,39 @@ export const CONFIG = {
   CAM_FOLLOW_LERP: 4.0,
 };
 
-// Trawl nets: costPerM is the trawl bet size; maxTier caps the species a
-// net can land (never above TRAWL_TIER_CAP — legends are casting-only).
+// Trawl nets: costPerM is what the net runs up per metre towed, and
+// `stake` the haul: each time the net has run up that much it comes in,
+// as one round on exactly that stake (one of the house's amounts). What
+// it has run up short of a stake when it is stowed is handed back,
+// unplayed. maxTier caps the species a net can land (never above
+// TRAWL_TIER_CAP — legends are casting-only).
 export const NETS = [
-  { id: 'skiff', name: 'Skiff Net',  costPerM: 0.06, maxTier: 1, icon: 'net-skiff', color: 0x6e7b45 },
-  { id: 'gill',  name: 'Gill Net',   costPerM: 0.30, maxTier: 2, icon: 'net-gill', color: 0x4c7b6e },
-  { id: 'seine', name: 'Seine Net',  costPerM: 1.50, maxTier: 3, icon: 'net-seine', color: 0x54689a },
-  { id: 'deep',  name: 'Deep Trawl', costPerM: 6.00, maxTier: 4, icon: 'net-deep', color: 0x7a5a92 },
+  { id: 'skiff', name: 'Skiff Net',  costPerM: 0.06, stake: 1, maxTier: 1, icon: 'net-skiff', color: 0x6e7b45 },
+  { id: 'gill',  name: 'Gill Net',   costPerM: 0.30, stake: 5, maxTier: 2, icon: 'net-gill', color: 0x4c7b6e },
+  { id: 'seine', name: 'Seine Net',  costPerM: 1.50, stake: 25, maxTier: 3, icon: 'net-seine', color: 0x54689a },
+  { id: 'deep',  name: 'Deep Trawl', costPerM: 6.00, stake: 100, maxTier: 4, icon: 'net-deep', color: 0x7a5a92 },
 ];
 
+// Lure costs and pot stakes are amounts the house takes (backend.js
+// DEFAULT_STAKES: $1, 2, 5, 10, 25, 50, 100).
 // Pots: `stake` is the whole bet, paid when the pot goes over the side and
 // resolved when it is pulled. The bait sets which species can be in the
 // cage when it comes up (maxTier, never above TRAWL_TIER_CAP) and the size
 // of the cage — never the payout, which the paytable draws from the stake
 // alone like every other bet.
 export const POTS = [
-  { id: 'crab',     name: 'Crab Pot',      bait: 'fish scraps',  stake: 3,  maxTier: 2, icon: 'pot-crab', color: 0x8a6a3a, size: 1.0 },
-  { id: 'lobster',  name: 'Lobster Trap',  bait: 'whole herring', stake: 15, maxTier: 3, icon: 'pot-lobster', color: 0x5a6f4a, size: 1.15 },
-  { id: 'deep',     name: 'Deep Cage',     bait: 'a mackerel',   stake: 75, maxTier: 4, icon: 'pot-deep', color: 0x4a5a78, size: 1.3 },
+  { id: 'crab',     name: 'Crab Pot',      bait: 'fish scraps',  stake: 2,  maxTier: 2, icon: 'pot-crab', color: 0x8a6a3a, size: 1.0 },
+  { id: 'lobster',  name: 'Lobster Trap',  bait: 'whole herring', stake: 10, maxTier: 3, icon: 'pot-lobster', color: 0x5a6f4a, size: 1.15 },
+  { id: 'deep',     name: 'Deep Cage',     bait: 'a mackerel',   stake: 50, maxTier: 4, icon: 'pot-deep', color: 0x4a5a78, size: 1.3 },
 ];
 
 export const LURES = [
   { id: 'worm',      name: 'Garden Worm',   cost: 1,   tiers: [0, 1], icon: 'lure-worm' },
-  { id: 'spinner',   name: 'Spinner',       cost: 3,   tiers: [1, 1], icon: 'lure-spinner' },
-  { id: 'spoon',     name: 'Spoon',         cost: 6,   tiers: [1, 2], icon: 'lure-spoon' },
-  { id: 'jig',       name: 'Bucktail Jig',  cost: 12,  tiers: [2, 2], icon: 'lure-jig' },
+  { id: 'spinner',   name: 'Spinner',       cost: 2,   tiers: [1, 1], icon: 'lure-spinner' },
+  { id: 'spoon',     name: 'Spoon',         cost: 5,   tiers: [1, 2], icon: 'lure-spoon' },
+  { id: 'jig',       name: 'Bucktail Jig',  cost: 10,  tiers: [2, 2], icon: 'lure-jig' },
   { id: 'crank',     name: 'Crankbait',     cost: 25,  tiers: [2, 3], icon: 'lure-crank' },
   { id: 'shad',      name: 'Live Shad',     cost: 50,  tiers: [3, 3], icon: 'lure-shad' },
   { id: 'swimbait',  name: 'Big Swimbait',  cost: 100, tiers: [3, 4], icon: 'lure-swimbait' },
-  { id: 'trophy',    name: 'Trophy Rig',    cost: 200, tiers: [4, 5], icon: 'lure-trophy' },
+  { id: 'trophy',    name: 'Trophy Rig',    cost: 100, tiers: [4, 5], icon: 'lure-trophy' },
 ];

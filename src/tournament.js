@@ -34,6 +34,7 @@
 import * as THREE from 'three';
 import { TOURNEY_TIERS, TOURNEY_STEPS, placeFor } from './rtp.js';
 import { CONFIG } from './config.js';
+import { snapStake, stakeSteps } from './backend.js';
 import { speciesInTiers, poolFor } from './fishdata.js';
 import { BOATS } from './boats.js';
 import { hullSkins } from './skins.js';
@@ -134,9 +135,11 @@ export class Tournaments {
     const pick = (w) => { const tot = Object.values(w).reduce((a, b) => a + b, 0); let r = rng() * tot; for (const [k, v] of Object.entries(w)) { r -= v; if (r <= 0) return k; } return Object.keys(w)[0]; };
     const tierId = opts.tier || pick(TIER_W);
     const tier = TOURNEY_TIERS[tierId];
-    // The fee, to a five, within what the wallet holds (a tenner at least).
-    let fee = Math.round((tier.fee[0] + rng() * (tier.fee[1] - tier.fee[0])) / 5) * 5;
-    fee = Math.min(fee, Math.floor(this.player.balance / 5) * 5);
+    // The fee: one of the house's stakes in the tier's range, within what
+    // the wallet holds (a tenner at least).
+    const steps = stakeSteps().filter((s) => s >= tier.fee[0] && s <= tier.fee[1]);
+    let fee = steps.length ? steps[Math.floor(rng() * steps.length)] : snapStake(tier.fee[0]);
+    fee = snapStake(fee, { max: Math.min(fee, this.player.balance) });
     if (opts.fee) fee = opts.fee;
     if (fee < 10) return null;
     // The water: what swims here decides the target and the stock.

@@ -17,13 +17,14 @@ import { clamp } from './noise.js';
 import { cents } from './backend.js';
 
 // The fishing tournaments' prestige tiers: the entry fee and the field. The
+// fee is one of the house's stakes in that range; the
 // purse is whatever the house pays on the entry fee's round; the place is
 // read off the multiple (PLACE_STEPS below).
 export const TOURNEY_TIERS = {
-  local:    { name: 'Local open',          fee: [20, 40],   field: 5 },
-  regional: { name: 'Regional classic',    fee: [40, 80],   field: 6 },
-  major:    { name: 'Major',               fee: [80, 150],  field: 7 },
-  iconic:   { name: 'Iconic invitational', fee: [150, 250], field: 8 },
+  local:    { name: 'Local open',          fee: [10, 25],   field: 5 },
+  regional: { name: 'Regional classic',    fee: [25, 50],   field: 6 },
+  major:    { name: 'Major',               fee: [50, 100],  field: 7 },
+  iconic:   { name: 'Iconic invitational', fee: [100, 100], field: 8 },
 };
 // A multiple of the stake, and the place it stands for, best first: a
 // tournament's four paid places and the long haul's three.

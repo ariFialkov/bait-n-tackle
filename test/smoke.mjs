@@ -74,7 +74,7 @@ const R = await page.evaluate(async () => {
     R.down.ok = !R.down.busy && !R.down.catch && R.down.shownDelta === 0 && R.down.spentDelta === 0 && R.down.books;
     l && l.end();
   }
-  // 3. A trawl on a boat with the gear: the net's running cost is one round at each haul (prepaid), fish worth its win.
+  // 3. A trawl on a boat with the gear: each time the net runs up its stake, one round on exactly that stake (prepaid), fish worth its win.
   {
     await boat.setBoat('gillnetter', { lite: true });
     fishing.setVessel(boat);
@@ -82,18 +82,17 @@ const R = await page.evaluate(async () => {
     fishing.toggleTrawl();
     const trawling = boat.trawling;
     let hauled = 0; const seen = hud.showTrawlHaul.bind(hud); hud.showTrawlHaul = (c, total) => { hauled++; R.trawlLast = { n: c.length, total: +total.toFixed(2) }; seen(c, total); };
-    fishing.trawlNextCatch = 30;
     for (let i = 0; i < 400 && hauled < 1; i++) { boat.placeAt(boat.pos.x + 0.4, boat.pos.z, Math.PI / 2); lake.settle(); step(1); if (i % 20 === 0) await tick(5); }
     await tick(30);
     const firstWin = +(rtp.earned - earned0).toFixed(2), firstHaul = R.trawlLast;
-    // Stowing the net plays whatever it has run up since the last haul as a round of its own: nothing paid is lost.
+    // Stowing the net hands back whatever it has run up short of a haul, unplayed: nothing paid is lost.
     for (let i = 0; i < 10; i++) { boat.placeAt(boat.pos.x + 0.4, boat.pos.z, Math.PI / 2); lake.settle(); step(1); }
     const runUp = +fishing.trawlCostAcc.toFixed(2);
     fishing.stopTrawl();
     await tick(30);
     hud.showTrawlHaul = seen;
     R.trawl = { trawling, hauled, runUp, rounds: backend.rounds - rounds0, firstWin, firstHaul, win: +(rtp.earned - earned0).toFixed(2), spent: +(rtp.spent - spent0).toFixed(2), shownDelta: +(player.shown - shown0).toFixed(2), books: books() };
-    R.trawl.ok = trawling && hauled === 2 && runUp >= 0.01 && R.trawl.rounds === 2 && firstHaul && near(firstHaul.total, firstWin, 0.05) && near(R.trawl.shownDelta, R.trawl.win - R.trawl.spent) && R.trawl.books;
+    R.trawl.ok = trawling && hauled === 1 && runUp >= 0.01 && R.trawl.rounds === 1 && near(R.trawl.spent, fishing.trawlNet.stake) && firstHaul && near(firstHaul.total, firstWin, 0.05) && near(R.trawl.shownDelta, R.trawl.win - R.trawl.spent) && R.trawl.books;
   }
   // 4. A pot: staked when set, one round when it is pulled; the haul shown is worth what it paid.
   {
@@ -187,7 +186,7 @@ const R = await page.evaluate(async () => {
 // 8. Not localhost, no SDK: no house, nothing can be staked, the menu says so.
 const page2 = await ctx.newPage();
 const errors2 = []; page2.on('pageerror', (e) => errors2.push(e.message));
-await page2.route('**/*', (route) => { const u = new URL(route.request().url()); if (u.hostname === 'game.example') { u.hostname = 'localhost'; u.port = String(PORT); u.protocol = 'http:'; return route.continue({ url: u.toString() }); } return route.continue(); });
+await page2.route('**/*', (route) => { const u = new URL(route.request().url()); if (u.hostname === 'game.example') { u.hostname = 'localhost'; u.port = String(PORT); u.protocol = 'http:'; return route.continue({ url: u.toString() }); } return route.fallback(); });
 await page2.goto(`http://game.example/index.html`).catch(() => {});
 let noHouse = { ok: false };
 try {

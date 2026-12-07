@@ -1,27 +1,43 @@
 // The house: where every wager's math actually runs. The game never draws
 // an outcome itself in play — each stake goes to the Rollerz backend as one
-// "Single Shot" round (sdk.play(stake)), and the multiple that comes back,
-// times the stake, is the total prize the game then delivers as a fish, a
-// purse, a placing. Nothing on this side can change what a round pays.
+// "Single Shot" round, and the multiple that comes back, times the stake,
+// is the total prize the game then delivers as a fish, a purse, a placing.
+// Nothing on this side can change what a round pays.
 //
-// Two backends share one interface, { ready, init(), play(stake) }:
+// Two backends share one interface, { ready, stakes, init(), play(stake),
+// balance() }:
 //
 //   RollerzBackend — the real one, over window.RollerzSDK (the platform's
-//     script, loaded by index.html). init() runs sdk.init with the Single
-//     Shot engine and opens the game; play(stake) plays one round, collects
-//     it at once (the win is the player's the moment it is drawn; nothing
-//     the game shows afterwards can lose it), and returns what it paid.
-//     Rounds are played one at a time, in the order they were asked for.
+//     script, loaded by index.html). What the SDK actually does (read from
+//     test.rollerz.dev/sdk/sdk.global.js and checked against the demo):
+//       sdk.init({ engineId: sdk.Engines.SINGLE_SHOT })
+//       sdk.openGame() -> session { mode ('demo'…), balance, currency
+//         { denomination: 100, … }, choices [{ choice: 'shot',
+//         playAmounts: [100, 200, 500, …] }], defaultChoice, presets
+//         { name: { payouts: [...] } }, preset }
+//       sdk.play(amount, { choice, cheat? }) — amount in MINOR units (cents)
+//         and only one of the choice's playAmounts; anything else is
+//         refused before it reaches the server. Resolves { roundId,
+//         balance, playAmount, totalWinAmount (minor units), nextAction:
+//         ['collect'], data: { multiple, band, payout, params: { payouts } } }
+//       sdk.collect(roundId) -> { balance, result } — ends the round
+//       sdk.getPlayer() -> { balance, currency } ; sdk.getCheats() ->
+//         { cheats: { shot: ['NO_WIN', 'TOP_BAND', 'BAND_0', …] } }
+//     So every stake the game makes is one of the house's amounts
+//     (`stakes`, in dollars): the prices are snapped to them (snapStake).
+//     play(stake) plays one round, collects it at once (the win is the
+//     player's the moment it is drawn), and returns what it paid. Rounds
+//     are played one at a time, in the order they were asked for.
 //
 //   LocalBackend — the game's own paytable (config.js), for development
 //     and the test harness only: it is used when there is no SDK on the
 //     page AND the page is served from localhost (or asked for with
-//     ?math=local). Anywhere else, with no SDK, nothing can be staked.
+//     ?math=local). Anywhere else, with no SDK, nothing can be staked. It
+//     takes the same stakes the demo does.
 //
 // A play() result: { roundId, stake, multiple, win, band, bandPayout,
-// ladder }. `win` is the total prize in money (the SDK's totalWinAmount,
-// or stake × multiple when it is absent); `ladder` the preset's bands,
-// when the round told them.
+// ladder }, all money in dollars. `win` is the total prize (the round's
+// totalWinAmount); `ladder` the preset's payouts.
 
 import { CONFIG } from './config.js';
 
@@ -38,6 +54,31 @@ export const errorText = (e) => {
   return typeof m === 'string' && m ? m : (() => { try { return JSON.stringify(e).slice(0, 200); } catch { return String(e); } })();
 };
 
+/** The amounts the house takes, in dollars: the demo's Single Shot list. Updated from the session when the game opens. */
+export const DEFAULT_STAKES = [1, 2, 5, 10, 25, 50, 100];
+let houseStakes = DEFAULT_STAKES.slice();
+/** The stakes the house takes now, lowest first. */
+export const stakeSteps = () => houseStakes.slice();
+function setStakes(list) {
+  const v = [...new Set(list.map(cents).filter((x) => x > 0))].sort((a, b) => a - b);
+  if (v.length) houseStakes = v;
+}
+
+/**
+ * A price made a stake the house takes: the largest step at or under
+ * `amount` (never above `max`, e.g. the wallet), or the smallest step when
+ * `amount` is under all of them. 0 when even that is above `max`.
+ */
+export function snapStake(amount, { max = Infinity, steps = houseStakes } = {}) {
+  const fits = steps.filter((s) => s <= max + 1e-9);
+  if (!fits.length) return 0;
+  const under = fits.filter((s) => s <= amount + 1e-9);
+  return under.length ? under[under.length - 1] : fits[0];
+}
+
+/** Is `amount` (dollars) a stake the house takes? */
+export const isStake = (amount) => houseStakes.some((s) => Math.abs(s - amount) < 1e-9);
+
 const num = (v) => { const n = Number(v); return v != null && v !== '' && Number.isFinite(n) ? n : null; };
 
 export class RollerzBackend {
@@ -46,6 +87,11 @@ export class RollerzBackend {
     this.kind = 'rollerz';
     this.ready = false;
     this.ladder = null;
+    this.session = null;           // what openGame answered
+    this.denom = 100;              // minor units to the dollar
+    this.choice = undefined;       // the Single Shot choice ('shot')
+    this.mode = null;              // 'demo' on the test host
+    this.cheat = null;             // test host only: force the next round (NO_WIN, TOP_BAND, BAND_n)
     this.rounds = 0;
     this.lastError = null;         // what the SDK last said when something failed
     this.uncollected = [];         // rounds played whose collect has not gone through yet
@@ -67,25 +113,48 @@ export class RollerzBackend {
         const engines = sdk.Engines || {};
         const engineId = engines.SINGLE_SHOT ?? 'single-shot';
         console.info('[house] init', { engineId });
-        const r = await sdk.init({ engineId });
-        if (r !== undefined) console.info('[house] init answered', r);
-        if (typeof sdk.openGame === 'function') {
-          const g = await sdk.openGame();
-          if (g !== undefined) console.info('[house] openGame answered', g);
-        }
+        await sdk.init({ engineId });
+        const g = this.session = await sdk.openGame();
+        this.applySession(g);
+        console.info('[house] open', { mode: this.mode, choice: this.choice, stakes: stakeSteps(), preset: g && g.preset });
         this.ready = true;
       })().catch((e) => { this._init = null; this.lastError = errorText(e); console.error('[house] init failed', e); throw e; });
     }
     return this._init;
   }
 
-  /** The platform's balance, when the SDK gives one; null when it does not. */
+  /** Read the choice, the stakes and the ladder off openGame's session. */
+  applySession(g) {
+    if (!g || typeof g !== 'object') return;
+    this.mode = g.mode ?? null;
+    const d = num(g.currency && g.currency.denomination);
+    if (d && d > 0) this.denom = d;
+    const choices = Array.isArray(g.choices) ? g.choices : [];
+    const c = choices.find((x) => x.choice === g.defaultChoice) || choices.find((x) => x.choice === 'shot') || choices[0];
+    if (c) {
+      this.choice = c.choice;
+      if (Array.isArray(c.playAmounts)) setStakes(c.playAmounts.map((a) => a / this.denom));
+    }
+    const preset = g.presets && g.presets[g.preset ?? g.defaultPreset];
+    const ladder = preset && ladderOf(preset);
+    if (ladder) this.ladder = ladder;
+  }
+
+  /** The stakes the house takes, in dollars. */
+  get stakes() { return stakeSteps(); }
+
+  /**
+   * The player's balance at the house, in dollars — null in demo mode,
+   * where the house plays from a pretend float that is not the player's
+   * money (the wallet then keeps its own, locally saved, balance).
+   */
   async balance() {
+    if (this.mode === 'demo' || typeof this.sdk.getPlayer !== 'function') return null;
     try {
-      const s = this.sdk;
-      const v = typeof s.getBalance === 'function' ? await s.getBalance() : typeof s.balance === 'number' ? s.balance : null;
-      return typeof v === 'number' && Number.isFinite(v) ? v : (v && typeof v.amount === 'number' ? v.amount : null);
-    } catch { return null; }
+      const p = await this.sdk.getPlayer();
+      const v = num(p && p.balance);
+      return v == null ? null : cents(v / this.denom);
+    } catch (e) { console.warn('[house] balance unavailable', e); return null; }
   }
 
   /** One round for `stake`, collected at once. Rounds run one after another. */
@@ -102,23 +171,31 @@ export class RollerzBackend {
     if (!this.ready) throw new Error('the house is not open');
     const amount = cents(stake);
     if (!(amount > 0)) throw new Error('nothing staked');
+    if (!isStake(amount)) {
+      this.lastError = `$${amount} is not a stake the house takes ($${stakeSteps().join(', $')})`;
+      throw new Error(this.lastError);
+    }
     await this.collectPending();
     // The one call that can refuse the stake. Anything that fails before
     // this resolves means nothing was staked; anything after it means the
     // round IS played and the stake IS spent, whatever else goes wrong.
+    const units = Math.round(amount * this.denom);
+    const opts = {};
+    if (this.choice !== undefined) opts.choice = this.choice;
+    if (this.cheat) { opts.cheat = this.cheat; this.cheat = null; }
     let r;
-    try { r = await this.sdk.play(amount); }
+    try { r = await this.sdk.play(units, opts); }
     catch (e) {
       this.lastError = errorText(e);
-      console.error('[house] play refused', { amount }, e);
+      console.error('[house] play refused', { amount, units, ...opts }, e);
       throw e;
     }
     this.rounds++;
-    const d = (r && (r.data || r.result || r.round)) || {};
-    const roundId = r && (r.roundId ?? r.round_id ?? r.id ?? (r.round && r.round.id));
-    const total = r && num(r.totalWinAmount ?? r.totalWin ?? r.winAmount ?? r.win);
-    let multiple = num(d.multiple ?? d.payout);
-    if (multiple == null && total != null) multiple = amount > 0 ? total / amount : 0;
+    const d = (r && r.data) || {};
+    const roundId = r && (r.roundId ?? r.id);   // the SDK says roundId; an unknown shape is still collected if it can be
+    const total = r ? num(r.totalWinAmount) : null;
+    let multiple = num(d.multiple);
+    if (multiple == null && total != null) multiple = total / units;
     let win;
     if (multiple == null) {
       // Played, but in a shape the game does not know: it cannot be
@@ -128,7 +205,8 @@ export class RollerzBackend {
       multiple = 0; win = 0;
     } else {
       if (multiple < 0) multiple = 0;
-      win = total != null ? cents(total) : cents(amount * multiple);
+      // The money is the house's own figure; the multiple is what it said.
+      win = total != null ? cents(total / this.denom) : cents(amount * multiple);
     }
     const ladder = ladderOf(d.params);
     if (ladder) this.ladder = ladder;
@@ -136,8 +214,9 @@ export class RollerzBackend {
     // Collected now: the prize is banked before anything is shown. A
     // collect that fails is tried again before the next round and on a
     // timer; it never un-plays the round.
-    await this.collect(roundId);
-    return { roundId, stake: amount, multiple, win, band: d.band, bandPayout: d.payout, ladder: this.ladder, raw: r };
+    const next = r && r.nextAction;
+    if (!Array.isArray(next) || next.includes('collect') || next.includes('cashout')) await this.collect(roundId);
+    return { roundId, stake: amount, multiple, win, band: d.band, bandPayout: num(d.payout), ladder: this.ladder, raw: r };
   }
 
   async collect(roundId) {
@@ -188,11 +267,13 @@ export class LocalBackend {
     this.onWarning = null;
   }
   async init() { this.ready = true; }
+  get stakes() { return stakeSteps(); }
   async balance() { return null; }
   async play(stake) {
     if (!this.ready) throw new Error('the house is not open');
     const amount = cents(stake);
     if (!(amount > 0)) throw new Error('nothing staked');
+    if (!isStake(amount)) { this.lastError = `$${amount} is not a stake the house takes ($${stakeSteps().join(', $')})`; throw new Error(this.lastError); }
     if (this.latencyMs) await new Promise((r) => setTimeout(r, this.latencyMs));
     if (this.failNext > 0) { this.failNext--; this.lastError = 'the house did not answer'; throw new Error(this.lastError); }
     const r = this.rng();

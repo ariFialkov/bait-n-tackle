@@ -30,6 +30,7 @@ import { speciesInTiers, poolFor } from './fishdata.js';
 import { cellRegion, regionAt, basinOf, CELL } from './regions.js';
 import { cellFeatures } from './terrain.js';
 import { mulberry32 } from './noise.js';
+import { snapStake, stakeSteps } from './backend.js';
 
 const NAMES = [
   'Big Earl', 'Marge', 'Two-Hook Tony', 'Deadeye Dana', 'Salty Pete', 'Grandma Lou', 'Skeeter',
@@ -1077,7 +1078,7 @@ export class NpcFleet {
   }
 
   /**
-   * The stake, ten to a hundred dollars in fives, by the kind of bet: the
+   * The stake, ten to a hundred dollars in the house's steps, by the kind of bet: the
    * long haul runs high, a run through the rocks in the middle, a race
    * low; a fishing match goes by the fish — a match for a species worth
    * a couple of dollars is a tenner, one for a fish worth hundreds is a
@@ -1087,15 +1088,17 @@ export class NpcFleet {
     const b = this.player.balance;
     if (b < 10) return 0;
     let lo = 10, hi = 40;
-    if (kind === 'long') { lo = 50; hi = 100; }
+    if (kind === 'long') { lo = 50; hi = 150; }        // (capped at 100 below: fifty or a hundred, evenly)
     else if (kind === 'agility') { lo = 25; hi = 70; }
     else if (kind === 'fishing' && species) {
       const k = Math.max(0, Math.min(1, Math.log((species.value || 1) / 2) / Math.log(75)));
       const mid = 10 + 90 * k;
       lo = Math.max(10, mid * 0.7); hi = Math.min(100, mid * 1.3);
     }
-    const s = Math.max(10, Math.min(100, Math.round((lo + this.rng() * (hi - lo)) / 5) * 5));
-    return Math.min(s, Math.floor(b / 5) * 5);
+    // Snapped to a stake the house takes ($10, 25, 50, 100), within the wallet.
+    const want = Math.max(10, Math.min(100, lo + this.rng() * (hi - lo)));
+    const s = snapStake(want, { max: b, steps: stakeSteps().filter((x) => x >= 10) });
+    return s >= 10 ? s : 0;
   }
 
   buildOffer(f, kind, me) { const g = this.buildOfferGen(f, kind, me); for (;;) { const r = g.next(); if (r.done) return r.value; } }

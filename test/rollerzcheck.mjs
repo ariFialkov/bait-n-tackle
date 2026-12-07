@@ -1,5 +1,5 @@
 // The house: every wager is one Rollerz Single Shot round. A mock SDK of the
-// documented shape is put on the page before the game loads, and the game is
+// real SDK's shape is put on the page before the game loads, and the game is
 // watched to init and open it once, play one round per stake, collect each
 // round, deliver multiple × stake as the prize, hold a purse back until the
 // finish, and stake nothing when the house does not answer.
@@ -16,34 +16,52 @@ const ctx = await b.newContext({ viewport: { width: 800, height: 600 } });
 // The SDK script on the page cannot be fetched here: the mock stands in before anything loads.
 await ctx.route('**/sdk.global.js', (route) => route.fulfill({ status: 200, contentType: 'text/javascript', body: '/* mocked */' }));
 await ctx.addInitScript(() => {
+  // The shape the real SDK answers in (read from test.rollerz.dev/sdk/sdk.global.js
+  // and the demo server): money in minor units, only the session's play amounts.
   const log = [];
   const LADDER = [0, 0.5, 1, 2, 5, 20];
-  let seq = 1, balance = 500, inFlight = 0, overlap = 0, opened = false, inited = false;
+  const AMOUNTS = [100, 200, 500, 1000, 2500, 5000, 10000];
+  const CURRENCY = { code: 'eur', prefix: '€', suffix: '', grouping: ',', decimal: '.', precision: 2, denomination: 100 };
+  let seq = 1, balance = 50000, inFlight = 0, overlap = 0, opened = false, inited = false;
   const sdk = {
     Engines: { SINGLE_SHOT: 'single-shot' },
-    __log: log, __queue: [], __failNext: 0, __delay: 0, __collectFail: 0, __oddShape: 0, __refuseWith: 'mock: house down',
-    __balance: () => balance,
-    async init(opts) { log.push(['init', opts]); inited = true; },
-    async openGame() { if (!inited) throw new Error('init first'); log.push(['openGame']); opened = true; },
-    async getBalance() { return balance; },
-    async play(amount) {
-      if (!opened) throw new Error('game not open');
-      if (typeof amount !== 'number' || !(amount > 0)) throw new Error('bad amount ' + amount);
+    __log: log, __queue: [], __failNext: 0, __delay: 0, __collectFail: 0, __oddShape: 0, __refuseWith: 'mock: house down', __mode: 'real',
+    __balance: () => balance / 100,
+    async init(opts) { if (inited) throw new Error('SDK is already initialized'); log.push(['init', opts]); inited = true; },
+    async openGame(opts) {
+      if (!inited) throw new Error('SDK not initialized. Call init() first.');
+      log.push(['openGame', opts]); opened = true;
+      return { sessionId: 's1', balance, currency: CURRENCY, engineId: 'single-shot', mode: sdk.__mode,
+        choices: [{ choice: 'shot', playAmounts: AMOUNTS, minPlayAmount: 100, maxPlayAmount: 10000, defaultPlayAmount: 200 }],
+        defaultChoice: 'shot', presets: { classic: { payouts: LADDER, method: 'geometric', rtp: 0.95 } }, defaultPreset: 'classic', preset: 'classic' };
+    },
+    async getPlayer() { return { balance, currency: CURRENCY, sessionId: 's1' }; },
+    async getCheats() { return { cheats: { shot: ['NO_WIN', 'TOP_BAND', ...LADDER.map((_, i) => 'BAND_' + i)] } }; },
+    async play(amount, opts = {}) {
+      if (!opened) throw new Error('No active session. Call openGame() first.');
+      const choice = opts.choice ?? 'shot';
+      if (choice !== 'shot') throw new Error(`Unknown choice "${choice}". Allowed: [shot]`);
+      if (!AMOUNTS.includes(amount)) { log.push(['badAmount', amount]); throw new Error(`That amount isn't available: ${amount} for choice ${choice}. Play amounts: ${AMOUNTS.join(', ')}`); }
       inFlight++; if (inFlight > 1) overlap++;
       await new Promise((r) => setTimeout(r, sdk.__delay));
       if (sdk.__failNext > 0) { sdk.__failNext--; inFlight--; throw new Error(sdk.__refuseWith); }
-      const band = sdk.__queue.length ? sdk.__queue.shift() : Math.floor(Math.random() * LADDER.length);
+      let band = sdk.__queue.length ? sdk.__queue.shift() : Math.floor(Math.random() * LADDER.length);
+      if (opts.cheat === 'NO_WIN') band = 0; else if (opts.cheat === 'TOP_BAND') band = LADDER.length - 1; else if (/^BAND_\d+$/.test(opts.cheat || '')) band = +opts.cheat.slice(5);
       const payout = LADDER[band];
       const multiple = payout === 0 ? 0 : payout * (0.97 + Math.random() * 0.06);
-      const totalWinAmount = Math.round(amount * multiple * 100) / 100;
-      balance = Math.round((balance - amount + totalWinAmount) * 100) / 100;
+      const totalWinAmount = Math.round(amount * multiple);
+      balance = balance - amount + totalWinAmount;
       const roundId = 'r' + seq++;
-      log.push(['play', amount, roundId, multiple, totalWinAmount]);
+      log.push(['play', amount / 100, roundId, multiple, totalWinAmount / 100, opts]);
       inFlight--;
       if (sdk.__oddShape > 0) { sdk.__oddShape--; return { id: roundId, outcome: { bandIndex: band } }; }   // a shape the game does not know
-      return { roundId, totalWinAmount, data: { band, payout, multiple, params: { preset: 'classic', payouts: LADDER } } };
+      return { roundId, balance, playAmount: amount, totalWinAmount, nextAction: ['collect'], data: { multiple, band, payout, params: { payouts: LADDER, rtp: 0.95, method: 'geometric', fraction: 0.1 } } };
     },
-    async collect(roundId) { if (sdk.__collectFail > 0) { sdk.__collectFail--; log.push(['collectFail', roundId]); throw new Error('mock: collect refused'); } log.push(['collect', roundId]); },
+    async collect(roundId) {
+      if (sdk.__collectFail > 0) { sdk.__collectFail--; log.push(['collectFail', roundId]); throw new Error('mock: collect refused'); }
+      log.push(['collect', roundId]);
+      return { balance, result: { roundId, balance, nextAction: [] } };
+    },
     __overlap: () => overlap,
   };
   window.RollerzSDK = sdk;
@@ -224,10 +242,34 @@ const R = await page.evaluate(async () => {
     R.tourney = { entered, fee: spec.fee, ...afterEntry, afterWeights, res, shownEnd: +(player.shown - shown0).toFixed(2), pendingEnd: +player.pending.toFixed(2), collectedAll: collected === played };
     R.tourney.ok = entered && afterEntry.plays === 1 && afterEntry.feeStake === spec.fee && afterEntry.place === 2 && afterEntry.shown === -spec.fee && afterWeights.plays === 3 && afterWeights.weightStakes.every((s) => s === 1) && afterWeights.place === 1 && afterWeights.purse > afterEntry.purse && res && res.place === 1 && !res.caught && Math.abs(R.tourney.shownEnd - (afterWeights.purse - spec.fee - 2)) < 0.01 && R.tourney.pendingEnd === 0 && R.tourney.collectedAll;
   }
+  // 7b. Every stake went as minor units, from the house's list, with the choice; nothing was refused for its amount.
+  R.amounts = { bad: calls('badAmount').length, stakes: [...new Set(calls('play').map((e) => e[1]))].sort((a, b) => a - b), choices: [...new Set(calls('play').map((e) => e[5] && e[5].choice))], houseStakes: backend.stakes };
+  R.amounts.ok = R.amounts.bad === 0 && R.amounts.stakes.every((v) => [1, 2, 5, 10, 25, 50, 100].includes(v)) && R.amounts.choices.length === 1 && R.amounts.choices[0] === 'shot' && R.amounts.houseStakes.join() === '1,2,5,10,25,50,100';
+  // 7c. A stake the house does not take is refused before the SDK: nothing staked.
+  {
+    const shown0 = player.shown, plays0 = calls('play').length + calls('badAmount').length;
+    let threw = null; try { await rtp.shot(3); } catch (e) { threw = String(e.message || e); }
+    R.offList = { threw, shownDelta: +(player.shown - shown0).toFixed(2), sdkCalls: calls('play').length + calls('badAmount').length - plays0 };
+    R.offList.ok = !!threw && /not a stake the house takes/.test(threw) && R.offList.shownDelta === 0 && R.offList.sdkCalls === 0;
+  }
+  // 7d. A forced outcome (test host cheats) goes with the next round only.
+  {
+    backend.cheat = 'TOP_BAND';
+    const s1 = await rtp.shot(1); const s2c = backend.cheat;
+    const sent = calls('play').slice(-1)[0][5];
+    R.cheat = { multiple: +s1.multiple.toFixed(2), sent: sent && sent.cheat, after: s2c };
+    R.cheat.ok = R.cheat.sent === 'TOP_BAND' && s1.multiple > 19 && s2c === null;
+  }
+  // 7e. In demo mode the house's float is not the player's money: no balance is read.
+  {
+    const m = backend.mode; backend.mode = 'demo';
+    const v = await backend.balance(); backend.mode = m;
+    R.demo = { balance: v, real: await backend.balance(), ok: v === null && Math.abs((await backend.balance()) - sdk.__balance()) < 0.005 };
+  }
   // 8. The ledger and the mirror agree with the platform.
   R.books = { spent: +rtp.spent.toFixed(2), earned: +rtp.earned.toFixed(2), net: +rtp.netRound().toFixed(2), mirror: +player.balance.toFixed(2), platform: sdk.__balance(), rounds: backend.rounds, plays: calls('play').length, collects: calls('collect').length };
   R.books.ok = Math.abs(R.books.mirror - R.books.platform) < 0.02 && R.books.plays === R.books.collects && R.books.rounds === R.books.plays && Math.abs(R.books.net - (R.books.earned - R.books.spent)) < 0.005;
-  R.ok = [R.open, R.cast, R.nothing, R.down, R.reason, R.collect, R.shape, R.twoRods, R.race, R.raceLoss, R.tourney, R.books].every((x) => x && x.ok);
+  R.ok = [R.open, R.cast, R.nothing, R.down, R.reason, R.collect, R.shape, R.twoRods, R.race, R.raceLoss, R.tourney, R.amounts, R.offList, R.cheat, R.demo, R.books].every((x) => x && x.ok);
   return R;
 });
 R.pre = pre; R.pageErrors = errors;

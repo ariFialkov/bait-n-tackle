@@ -1,6 +1,6 @@
 // Bait N' Tackle service worker — precache the whole game for offline play.
 
-const CACHE = 'bait-n-tackle-v63';
+const CACHE = 'bait-n-tackle-v64';
 const ASSETS = [
   './',
   './index.html',
