@@ -51,7 +51,11 @@ export const errorText = (e) => {
   if (e == null) return 'no reason given';
   if (typeof e === 'string') return e;
   const m = e.message || e.error || e.code || e.reason;
-  return typeof m === 'string' && m ? m : (() => { try { return JSON.stringify(e).slice(0, 200); } catch { return String(e); } })();
+  const text = typeof m === 'string' && m ? m : (() => { try { return JSON.stringify(e).slice(0, 200); } catch { return String(e); } })();
+  // The SDK's RollerzApiError carries a code (LAUNCH_CREDENTIAL_MISSING,
+  // BRIDGE_READY_TIMEOUT, …) and an HTTP status: both say where to look.
+  const tags = [typeof e.code === 'string' && e.code !== text ? e.code : null, typeof e.status === 'number' ? `HTTP ${e.status}` : null].filter(Boolean);
+  return tags.length ? `${text} [${tags.join(', ')}]` : text;
 };
 
 /** The amounts the house takes, in dollars: the demo's Single Shot list. Updated from the session when the game opens. */

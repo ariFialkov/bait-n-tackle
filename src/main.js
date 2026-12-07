@@ -10,7 +10,7 @@ import { BOATS } from './boats.js';
 import { AmbientFish } from './fish.js';
 import { CameraRig } from './cameraRig.js';
 import { RTPEngine } from './rtp.js';
-import { chooseBackend } from './backend.js';
+import { chooseBackend, errorText } from './backend.js';
 import { Fishing } from './fishing.js';
 import { Input } from './input.js';
 import { HUD } from './hud.js';
@@ -411,11 +411,13 @@ const input = new Input(canvas, camera, () => boat.netHit, {
 hud.showMenu(async () => {
   // The house is opened before the first cast: the SDK initialised with the
   // Single Shot engine and the game opened. Without it nothing can be staked.
-  if (!backend) { hud.hint('No connection to the house: this page carries no Rollerz SDK (local math is for localhost only)', 7000); return false; }
+  // While the menu is up its own status line says what happened: the hint
+  // is in the HUD, which is hidden until the game starts.
+  if (!backend) { hud.menuStatus('No connection to the house: the Rollerz SDK script did not load on this page (local math is for localhost only)', true); return false; }
   if (!backend.ready) {
-    hud.hint('Opening the house…', 2500);
+    hud.menuStatus('Opening the house…');
     try { await backend.init(); }
-    catch (e) { hud.hint(`Could not open the house: ${(e && e.message) || e}`, 7000); return false; }
+    catch (e) { hud.menuStatus(`Could not open the house: ${errorText(e)}`, true); return false; }
     const b = await backend.balance();
     if (typeof b === 'number') { player.balance = b; player.pending = 0; player.save(); }
   }

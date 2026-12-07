@@ -77,7 +77,9 @@ fish, a purse, a placing):
   production` points a build at `rollerz.dev`). When the player presses
   **Set Sail** the game runs `sdk.init({ engineId: sdk.Engines.SINGLE_SHOT })`
   and `sdk.openGame()` once. Nothing is asked of the house before that
-  press.
+  press. If it cannot open, the menu stays up and **the reason is shown
+  under Set Sail**, with the SDK's error code when it gives one (e.g.
+  `BRIDGE_READY_TIMEOUT`, `LAUNCH_CREDENTIAL_MISSING`, `HTTP 401`).
 - **Money at the SDK is in minor units** (cents: the session's
   `currency.denomination`, 100), and **a stake must be one of the
   session's `playAmounts`** — on the demo server 100, 200, 500, 1000,

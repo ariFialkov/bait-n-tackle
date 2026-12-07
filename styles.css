@@ -31,6 +31,19 @@ html, body {
   pointer-events: auto;
   display: flex; flex-direction: column; align-items: center; gap: 12px;
 }
+/* What the house said when Set Sail could not open it: the in-game hint
+   lives in the HUD, which is hidden while the menu is up. */
+#menu-status {
+  margin: 0; max-width: min(92vw, 520px);
+  color: #fff; font-size: 0.9rem; font-weight: 600; line-height: 1.35;
+  text-shadow: 0 1px 6px rgba(10, 50, 70, 0.7);
+  overflow-wrap: anywhere;
+}
+#menu-status:empty { display: none; }
+#menu-status.error {
+  background: rgba(120, 24, 24, 0.85); padding: 8px 14px; border-radius: 12px;
+  text-shadow: none;
+}
 #menu h1 {
   font-size: clamp(2.6rem, 9vw, 4.6rem);
   font-weight: 800;

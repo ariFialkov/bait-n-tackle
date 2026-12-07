@@ -31,6 +31,7 @@ export class HUD {
       toasts: $('toasts'),
       menu: $('menu'),
       play: $('play-btn'),
+      menuStatus: $('menu-status'),
       hud: $('hud'),
       trawlBadge: $('trawl-badge'),
       newRound: $('new-round'),
@@ -175,6 +176,13 @@ export class HUD {
       this.el.round.classList.toggle('up', roundNet >= 0);
       this.el.round.classList.toggle('down', roundNet < 0);
     }
+  }
+
+  /** A line under Set Sail, for while the menu is up (the hint is in the hidden HUD). */
+  menuStatus(text, error = false) {
+    const el = this.el.menuStatus; if (!el) return;
+    el.textContent = text || '';
+    el.classList.toggle('error', !!error);
   }
 
   hint(text, ms = 2600) {
@@ -729,10 +737,12 @@ export class HUD {
     this.el.play.onclick = async () => {
       // The house is opened first; the menu only goes once it has.
       this.el.play.disabled = true;
+      this.menuStatus('');
       let ok = true;
-      try { ok = (await onPlay()) !== false; } catch { ok = false; }
+      try { ok = (await onPlay()) !== false; } catch (e) { ok = false; this.menuStatus(`Could not set sail: ${(e && e.message) || e}`, true); }
       this.el.play.disabled = false;
       if (!ok) return;
+      this.menuStatus('');
       this.el.menu.classList.add('leaving');
       setTimeout(() => {
         this.el.menu.classList.add('hidden');
