@@ -82,7 +82,7 @@ fi
 # The house: the testing environment's SDK while the game is built and
 # playtested, production's when it ships.
 if [ "$SDK_ENV" = "production" ]; then
-  perl -pi -e 's{https://test\.rollerz\.dev/sdk/}{https://rollerz.dev/sdk/}g' "$DIST/index.html"
+  perl -pi -e 's{https://test\.rollerz\.dev/sdk/}{https://rollerz.dev/sdk/}g; s{https://test\.rollerz\.dev/ragency/}{https://rollerz.dev/ragency/}g' "$DIST/index.html"
 fi
 echo "  sdk: $SDK_ENV"
 

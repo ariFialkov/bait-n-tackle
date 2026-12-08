@@ -15,6 +15,7 @@ const b = await chromium.launch({ executablePath: '/opt/pw-browsers/chromium', a
 const ctx = await b.newContext({ viewport: { width: 800, height: 600 } });
 // The SDK script on the page cannot be fetched here: the mock stands in before anything loads.
 await ctx.route('**/sdk.global.js', (route) => route.fulfill({ status: 200, contentType: 'text/javascript', body: '/* mocked */' }));
+await ctx.route('**/ragency.global.js', (route) => route.fulfill({ status: 200, contentType: 'text/javascript', body: '/* mocked */' }));
 await ctx.addInitScript(() => {
   // The shape the real SDK answers in (read from test.rollerz.dev/sdk/sdk.global.js
   // and the demo server): money in minor units, only the session's play amounts.
@@ -65,6 +66,8 @@ await ctx.addInitScript(() => {
     __overlap: () => overlap,
   };
   window.RollerzSDK = sdk;
+  // Ragency stands in too: what the game reports is logged next to the rounds.
+  window.ragency = { version: 'mock', reportResult(r) { log.push(['report', r && r.roundId, r && r.winAmount]); return { ok: true }; }, updateWin() {}, setLogging() {} };
 });
 const page = await ctx.newPage();
 const errors = []; page.on('pageerror', (e) => errors.push(e.message));
@@ -101,13 +104,13 @@ const R = await page.evaluate(async () => {
     return line;
   };
   {
-    const before = sdk.__log.length, shown0 = player.shown, cost = fishing.lure.cost;
+    const before = sdk.__log.length, shown0 = player.shown, cost = fishing.lure.cost;   // three calls: play, the Ragency report, collect
     sdk.__queue.push(3);                                  // the 2× band
     const line = await cast();
     const plays = calls('play').slice(-1)[0], collects = calls('collect');
     const c = line && line.catch;
     R.cast = { cost, stake: plays && plays[1], roundId: plays && plays[2], win: plays && plays[4], value: c && c.value, species: c && c.species.name, collected: collects.some((e) => e[1] === (plays && plays[2])), newCalls: sdk.__log.length - before, shownDelta: +(player.shown - shown0).toFixed(2), net: +rtp.netRound().toFixed(2), platform: sdk.__balance(), mirror: player.balance };
-    R.cast.ok = !!c && R.cast.stake === cost && Math.abs(R.cast.value - R.cast.win) < 0.005 && R.cast.collected && R.cast.newCalls === 2 && Math.abs(R.cast.shownDelta - (R.cast.win - cost)) < 0.005 && Math.abs(R.cast.mirror - R.cast.platform) < 0.005;
+    R.cast.ok = !!c && R.cast.stake === cost && Math.abs(R.cast.value - R.cast.win) < 0.005 && R.cast.collected && R.cast.newCalls === 3 && Math.abs(R.cast.shownDelta - (R.cast.win - cost)) < 0.005 && Math.abs(R.cast.mirror - R.cast.platform) < 0.005;
     line && line.end();
   }
   // 3. A round that pays nothing is still a catch — a tiddler worth nothing.
@@ -266,10 +269,27 @@ const R = await page.evaluate(async () => {
     const v = await backend.balance(); backend.mode = m;
     R.demo = { balance: v, real: await backend.balance(), ok: v === null && Math.abs((await backend.balance()) - sdk.__balance()) < 0.005 };
   }
+  // 7f. Ragency is told every round's win, in minor units, exactly what was paid, after the play and before the collect.
+  {
+    const L = sdk.__log, bad = [];
+    let checked = 0;
+    for (let i = 0; i < L.length; i++) {
+      const e = L[i]; if (e[0] !== 'play') continue;
+      const id = e[2], paid = Math.round(e[4] * 100);
+      const ri = L.findIndex((x, j) => j > i && x[0] === 'report' && x[1] === id);
+      const ci = L.findIndex((x, j) => j > i && (x[0] === 'collect' || x[0] === 'collectFail') && x[1] === id);
+      const odd = L.findIndex((x, j) => j > i && x[0] === 'report' && x[1] === undefined);   // the unknown shape has no roundId to report under
+      if (ri < 0 && odd >= 0 && ci < 0) continue;
+      checked++;
+      if (ri < 0 || L[ri][2] !== paid || (ci >= 0 && ri > ci)) bad.push({ id, paid, reported: ri >= 0 ? L[ri][2] : null, order: [ri, ci] });
+    }
+    R.ragency = { checked, bad, reports: L.filter((x) => x[0] === 'report').length };
+    R.ragency.ok = checked >= 10 && bad.length === 0;
+  }
   // 8. The ledger and the mirror agree with the platform.
   R.books = { spent: +rtp.spent.toFixed(2), earned: +rtp.earned.toFixed(2), net: +rtp.netRound().toFixed(2), mirror: +player.balance.toFixed(2), platform: sdk.__balance(), rounds: backend.rounds, plays: calls('play').length, collects: calls('collect').length };
   R.books.ok = Math.abs(R.books.mirror - R.books.platform) < 0.02 && R.books.plays === R.books.collects && R.books.rounds === R.books.plays && Math.abs(R.books.net - (R.books.earned - R.books.spent)) < 0.005;
-  R.ok = [R.open, R.cast, R.nothing, R.down, R.reason, R.collect, R.shape, R.twoRods, R.race, R.raceLoss, R.tourney, R.amounts, R.offList, R.cheat, R.demo, R.books].every((x) => x && x.ok);
+  R.ok = [R.open, R.cast, R.nothing, R.down, R.reason, R.collect, R.shape, R.twoRods, R.race, R.raceLoss, R.tourney, R.amounts, R.offList, R.cheat, R.demo, R.ragency, R.books].every((x) => x && x.ok);
   return R;
 });
 R.pre = pre; R.pageErrors = errors;

@@ -12,8 +12,11 @@
   <link rel="icon" href="./assets/icon.svg" type="image/svg+xml" />
   <link rel="apple-touch-icon" href="./assets/icon-192.png" />
   <link rel="stylesheet" href="./styles.css" />
-  <!-- The house: the Rollerz SDK (the testing environment while the game is built; build.sh --sdk production swaps it) -->
+  <!-- The house: the Rollerz SDK (the testing environment while the game is built; build.sh --sdk production swaps it),
+       then Ragency, which plugs into it and checks that every win the game reports is the win the house paid.
+       Ragency must come after the SDK. -->
   <script src="https://test.rollerz.dev/sdk/sdk.global.js"></script>
+  <script src="https://test.rollerz.dev/ragency/ragency.global.js"></script>
   <script type="importmap">
     { "imports": {
       "three": "./vendor/three.module.js",

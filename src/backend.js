@@ -21,6 +21,9 @@
 //         balance, playAmount, totalWinAmount (minor units), nextAction:
 //         ['collect'], data: { multiple, band, payout, params: { payouts } } }
 //       sdk.collect(roundId) -> { balance, result } — ends the round
+//       ragency.reportResult({ roundId, winAmount }) — the platform's
+//         checker (ragency.global.js, after the SDK): the win shown, in
+//         minor units, reported after play and before collect
 //       sdk.getPlayer() -> { balance, currency } ; sdk.getCheats() ->
 //         { cheats: { shot: ['NO_WIN', 'TOP_BAND', 'BAND_0', …] } }
 //     So every stake the game makes is one of the house's amounts
@@ -215,12 +218,26 @@ export class RollerzBackend {
     const ladder = ladderOf(d.params);
     if (ladder) this.ladder = ladder;
     console.info('[house] round', { roundId, stake: amount, multiple, win, band: d.band });
+    // Ragency (the platform's checker) is told the win the game will show,
+    // before the round is collected: the game shows exactly what was paid,
+    // so that is the house's own figure, in minor units.
+    this.reportToRagency(roundId, total != null ? Math.round(total) : Math.round(win * this.denom));
     // Collected now: the prize is banked before anything is shown. A
     // collect that fails is tried again before the next round and on a
     // timer; it never un-plays the round.
     const next = r && r.nextAction;
     if (!Array.isArray(next) || next.includes('collect') || next.includes('cashout')) await this.collect(roundId);
     return { roundId, stake: amount, multiple, win, band: d.band, bandPayout: num(d.payout), ladder: this.ladder, raw: r };
+  }
+
+  /** Ragency's reportResult, when Ragency is on the page; never lets it get in the way of a round. */
+  reportToRagency(roundId, winAmount) {
+    const rg = globalThis.ragency;
+    if (!rg || typeof rg.reportResult !== 'function' || typeof roundId !== 'string' || !roundId) return;
+    try {
+      const r = rg.reportResult({ roundId, winAmount });
+      if (r && r.ok === false) console.warn('[house] ragency did not match', { roundId, winAmount }, r);
+    } catch (e) { console.warn('[house] ragency report failed', e); }
   }
 
   async collect(roundId) {

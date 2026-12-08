@@ -101,6 +101,20 @@ fish, a purse, a placing):
   `{ roundId, balance, playAmount, totalWinAmount, nextAction, data:
   { multiple, band, payout, params: { payouts } } }`; the prize is
   `totalWinAmount ÷ 100`, and the preset's ladder is `params.payouts`.
+- **Ragency.** `index.html` also loads Rollerz's checker,
+  `ragency.global.js`, right after the SDK (`./build.sh --sdk production`
+  swaps both to `rollerz.dev`). It plugs into the SDK and checks that
+  the win the game shows is the win the house paid: after each `play`
+  and before its `collect` the game calls `ragency.reportResult({
+  roundId, winAmount })` with the round's `totalWinAmount` (minor units),
+  which is exactly what the fish, haul or purse is worth. A round left
+  unreported or reported wrong is logged to the platform as such, and
+  shown in the console under `[Ragency]`.
+- **Launching on a real platform.** The production SDK takes the launch
+  credential only from the game page's own URL: the platform must open
+  `index.html?key=…&operator=…&wallet=…` (and `signature=…` when Rollerz
+  issues one). Without them the server answers `LAUNCH_CREDENTIAL_MISSING`
+  (HTTP 400), shown under Set Sail.
 - **Balance.** Off the demo, the wallet is taken from `sdk.getPlayer()`
   (`balance` in minor units). The demo (`session.mode === 'demo'`) plays
   from a pretend float that is not the player's account, so there the
@@ -140,7 +154,9 @@ fish, a purse, a placing):
   localhost (or asked for with `?math=local`). Anywhere else without the
   SDK there is no house, and nothing can be staked.
 
-The protocol is checked by `node test/rollerzcheck.mjs` (a mock SDK in
+`node test/livecheck.mjs` plays real rounds against the demo server with
+the real Ragency on the page (needs network to `test.rollerz.dev`). The
+protocol is checked by `node test/rollerzcheck.mjs` (a mock SDK in
 the real SDK's shape, as read from `sdk.global.js` and the demo server,
 under the real game) and the money flows by
 `node test/smoke.mjs` (the local paytable, and a page off localhost that
